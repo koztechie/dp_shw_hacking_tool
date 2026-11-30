@@ -84,6 +84,14 @@ else
     bad "requirements.lock.txt відсутній"
 fi
 
+echo "── .env.example ↔ config/settings.py ───────"
+if out=$("$PY" -m pytest tests/unit/test_env_template.py -q -p no:cacheprovider --no-header -o addopts="" 2>&1); then
+    ok "шаблон середовища відповідає налаштуванням"
+else
+    bad "розбіжність .env.example ↔ config/settings.py"
+    echo "$out" | tail -8 | sed 's/^/         /'
+fi
+
 echo "───────────────────────────────────────────────────"
 if [ "$FAIL" -eq 0 ]; then
     echo "Середовище: \033[32mOK\033[0m"
