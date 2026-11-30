@@ -24,6 +24,9 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
+        # torch ставимо ЛИШЕ CPU-індексу: sentence-transformers тягне torch,
+        # а CUDA-бібліотеки (~2.5 ГБ) сповільнили б CI і можуть не вміститись
+        pip install torch --index-url https://download.pytorch.org/whl/cpu
         if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
         pip install pytest pytest-cov pytest-timeout pytest-mock httpx
 
@@ -38,3 +41,17 @@ jobs:
         CSRF_SECRET: "ci-test-csrf-secret-not-for-prod-use"
       run: |
         pytest -x --maxfail=3
+
+    - name: Guard — suite size (етап 11 PLAN_64)
+      env:
+        ENV: testing
+        API_SECRET_KEY: test_api_key
+        MODEL_SIGN_KEY: "ci-test-hmac-key-not-for-prod-use-only"
+        CSRF_SECRET: "ci-test-csrf-secret-not-for-prod-use"
+      run: |
+        COUNT=$(pytest --collect-only -q -o addopts="" --ignore=tests/debug | tail -1 | awk '{print $1}')
+        echo "Зібрано тестів: $COUNT"
+        if ! [[ "$COUNT" =~ ^[0-9]+$ ]] || [ "$COUNT" -lt 225 ]; then
+          echo "❌ Менше 225 тестів — видалено тести або зламано збір"
+          exit 1
+        fi
