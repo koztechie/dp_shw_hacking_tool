@@ -136,11 +136,20 @@
 > - **Бонус — закрито приймання етапу 2:** `python -c "import src.api.main"` → **OK, 14 маршрутів**, Sentry ініціалізується.
 > - **Урок:** незакріплена major-версія залежності зламала запуск; відтепер такі пакети мають верхню межу, а `scripts/check_env.sh` + `import src.api.main` (етап 14) — постійний гард.
 
-#### Етап 4. Синхронізація версій — одна правда
+#### Етап 4. Синхронізація версій — одна правда ✅ (2026-11-30)
 - **Кроки:** ① README «Python 3.14» → 3.12; ② `start.sh`: при наявності робочого `venv/` не перевстановлювати пакети щозапуску (лише перевірка), при відсутності — `uv pip install -r requirements.lock.txt`; ③ `bootstrap_10k.sh:17` і `update_db.sh:27`: `pages=` → `max_pages=` (F16); ④ `config/features.py` (11 фіч) або синхронізувати з `feature_store.py` (18), або зробити посиланням — одне джерело правди.
 - **Приймання:** `grep -rn "pages=" scripts` не знаходить хибних викликів; три місця (README/pyproject/CI) показують 3.12; `scripts/update_db.sh --help`/dry-run проходить без `TypeError`.
 - **Антикрихкість:** «одна правда» знімає config drift — стресор зміни шляху/версії більше не має трьох різних відповідей.
 - **Час:** 30 хв.
+
+> **✅ ВИКОНАНО 2026-11-30**
+> - **①** README: `Python 3.14` → **3.12**; pyproject: `requires-python = ">=3.12,<3.13"` (раніше `>=3.11,<3.14` — дозволяв дві невипробувані версії); CI вже 3.12. **Три місця = 3.12** ✓.
+> - **②** `start.sh`: залежності встановлюються **лише** якщо `venv` відсутній або `import fastapi` падає; інакше — «✅ venv готовий». Джерело правди — `requirements.lock.txt` (fallback: uv → pip). Перевірено запуском: **рядків «Встановлення залежностей» = 0**.
+> - **③** `bootstrap_10k.sh:17` `pages=12` → `max_pages=12`, `update_db.sh:27` `pages=2` → `max_pages=2`. Додано **`--dry-run`** (перевіряє сигнатуру виклику без мережі) і **`--help`** в обидва скрипти — саме той гард, якого бракувало: CI лишався зеленим, а планувальник падав з `TypeError`.
+>   - Приймання: `./bootstrap_10k.sh --dry-run` → exit 0, `run_full_ingestion(max_pages=12) валідний; (max_pages: int = 50)`; `./update_db.sh --dry-run` → exit 0; `grep "run_full_ingestion(pages="` → **0**.
+> - **④** `config/features.py` тепер реально SSOT: **18 ознак** у правильному порядку + типи, `DB_FEATURE_COLUMNS` (16) / `PROJECT_FEATURE_COLUMNS` (2) / `FEATURE_TARGET`, хелпер `validate_columns`, самоперевірка `python -m config.features` → OK. `src/ml/feature_store.py` будує SELECT з цього списку; **новий SELECT байт-у-байт збігається зі старим** (перевірено зіставленням рядків) — поведінка не змінилась, а джерело правди одне. Раніше `config/features.py` не імпортував ніхто і розходився з кодом (11 vs 18).
+> - **Бонус (зловлено під час перевірки ②):** `start.sh` **взагалі не міг запустити uvicorn** — прапорці `--limit-request-line` / `--limit-request-field_size` не існують в uvicorn 0.49+ (`Error: No such option`). Замінено на `--h11-max-incomplete-event-size 8190` (той самий намір — обмеження заголовків) + `--limit-max-requests-jitter`.
+> - **Фінальна перевірка:** `bash -n` на 3 скрипти → OK · `./start.sh` → `/ping` ok, `/` → **200**, `/health` → ok (БД 87/2519; `ml_model size_mb 0.0` — відомий тестовий мусор, етап 27; диск 82% — попередження).
 
 #### Етап 5. Підйом застосунку (smoke) і маршрут `POST /training/reset`
 - **Кроки:** ① `./start.sh` → сервер на 127.0.0.1:8000; ② `curl /health`, `/ping`, `/`, `/docs` → 200; ③ рішення щодо F17: **додати маршрут** `POST /training/reset` (очищення `hackathons/projects/features` у транзакції з підтвердженням, localhost-only) або **прибрати кнопку** з `training.html` — рекомендація: додати маршрут, бо «почати з нуля» реальна потреба; ④ перевірити `/api/csrf-token` (F14 частково — деталі на етапі 7).

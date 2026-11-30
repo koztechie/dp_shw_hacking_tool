@@ -1,10 +1,10 @@
 Виконай це завдання:
 ```
-#### Етап 3. Відновлення середовища: uv + Python 3.12
-- **Кроки:** ① `pipx install uv` (або офіційний інсталятор); ② `uv python install 3.12`; ③ `uv venv --python 3.12 venv`; ④ додати до `requirements.txt` `sentence-transformers` (жорсткий import у `embedder.py`) і `shap` як опціональний; **прибрати `google-genai`** (ніде не імпортується); ⑤ `uv pip install --python venv/bin/python -r requirements.txt`; ⑥ `uv pip freeze > requirements.lock.txt`.
-- **Приймання:** `venv/bin/python -V` → 3.12.x; проходять `import duckdb, fastapi, sklearn, xgboost, sentence_transformers, pytest`; `import duckdb; duckdb.sql('select 42')` без SIGILL (перевірка F4).
-- **Антикрихкість:** стресор «залежності згнили/нема колес» → гард `requirements.lock.txt` + скрипт `scripts/check_env.sh` (імпорти + версії); відкат = перестворити venv з lock-файлу.
-- **Час:** 45–90 хв (мережа).
+#### Етап 4. Синхронізація версій — одна правда
+- **Кроки:** ① README «Python 3.14» → 3.12; ② `start.sh`: при наявності робочого `venv/` не перевстановлювати пакети щозапуску (лише перевірка), при відсутності — `uv pip install -r requirements.lock.txt`; ③ `bootstrap_10k.sh:17` і `update_db.sh:27`: `pages=` → `max_pages=` (F16); ④ `config/features.py` (11 фіч) або синхронізувати з `feature_store.py` (18), або зробити посиланням — одне джерело правди.
+- **Приймання:** `grep -rn "pages=" scripts` не знаходить хибних викликів; три місця (README/pyproject/CI) показують 3.12; `scripts/update_db.sh --help`/dry-run проходить без `TypeError`.
+- **Антикрихкість:** «одна правда» знімає config drift — стресор зміни шляху/версії більше не має трьох різних відповідей.
+- **Час:** 30 хв.
 ```
 
 Після виконання познач це завдання як завершене у файлі `/home/koztechie/projects/dp-shw-hacking-tool/docs/PLAN_64.md`.

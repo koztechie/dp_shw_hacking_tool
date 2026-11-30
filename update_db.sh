@@ -18,13 +18,32 @@ ionice -c2 -n7 -p $$ >/dev/null 2>&1 || true
 
 PYTHON_BIN="./venv/bin/python"
 
+# Етап 4 PLAN_64: --dry-run перевіряє, що ВИКЛИК валідний (без мережі),
+# --help показує використання. Прибирає клас помилок, коли CI зелений,
+# а планувальник падає з TypeError.
+case "${1:-}" in
+    --dry-run)
+        $PYTHON_BIN - <<'PY'
+import inspect
+from src.scraper.orchestrator import run_full_ingestion
+sig = inspect.signature(run_full_ingestion)
+sig.bind(max_pages=2)
+print("dry-run OK: run_full_ingestion(max_pages=2) валідний;", sig)
+PY
+        exit $? ;;
+    --help|-h)
+        echo "Використання: $0 [--dry-run|--help]"
+        echo "  --dry-run  перевірити середовище і сигнатуру виклику без мережі"
+        exit 0 ;;
+esac
+
 echo "=== [$(date)] ЗАПУСК АВТОНОМНОГО MLOps ОНОВЛЕННЯ (Низький пріоритет) ===" >> logs/anacron.log
 
 echo "0. Створення резервної копії БД..." >> logs/anacron.log
 $PYTHON_BIN src/db_backup.py >> logs/anacron.log 2>&1
 
 echo "1. Збір свіжих хакатонів..." >> logs/anacron.log
-$PYTHON_BIN -c "from src.scraper.orchestrator import run_full_ingestion; run_full_ingestion(pages=2)" >> logs/anacron.log 2>&1
+$PYTHON_BIN -c "from src.scraper.orchestrator import run_full_ingestion; run_full_ingestion(max_pages=2)" >> logs/anacron.log 2>&1
 
 echo "1.5. Оновлення глобальних трендів..." >> logs/anacron.log
 $PYTHON_BIN src/scraper/trend_scraper.py >> logs/anacron.log 2>&1

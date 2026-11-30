@@ -9,12 +9,31 @@ ionice -c2 -n7 -p $$ >/dev/null 2>&1 || true
 cd "$(dirname "$0")"
 PYTHON_BIN="./venv/bin/python"
 
+# Етап 4 PLAN_64: --dry-run перевіряє, що ВИКЛИК валідний (без мережі),
+# --help показує використання. Прибирає клас помилок, коли CI зелений,
+# а планувальник падає з TypeError.
+case "${1:-}" in
+    --dry-run)
+        $PYTHON_BIN - <<'PY'
+import inspect
+from src.scraper.orchestrator import run_full_ingestion
+sig = inspect.signature(run_full_ingestion)
+sig.bind(max_pages=12)
+print("dry-run OK: run_full_ingestion(max_pages=12) валідний;", sig)
+PY
+        exit $? ;;
+    --help|-h)
+        echo "Використання: $0 [--dry-run|--help]"
+        echo "  --dry-run  перевірити середовище і сигнатуру виклику без мережі"
+        exit 0 ;;
+esac
+
 mkdir -p logs data/models data/cache data/feature_store
 
 echo "=== [$(date)] ЗАПУСК МАСОВОЇ ІНІЦІАЛІЗАЦІЇ (~10,000 ПРОЕКТІВ) ==="
 
 echo "▶ [1/4] Збір хакатонів та проектів (12 сторінок)..."
-$PYTHON_BIN -c "from src.scraper.orchestrator import run_full_ingestion; run_full_ingestion(pages=12)"
+$PYTHON_BIN -c "from src.scraper.orchestrator import run_full_ingestion; run_full_ingestion(max_pages=12)"
 
 echo "▶ [2/4] Збір світових трендів (Hacker News, ArXiv)..."
 $PYTHON_BIN src/scraper/trend_scraper.py

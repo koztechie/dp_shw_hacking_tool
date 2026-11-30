@@ -37,7 +37,7 @@ SENTRY_DSN=https://ваш_dsn_від_sentry  # Опціонально, для м
 * **Відмовостійка БД:** Використовується транзакційна запис у DuckDB з автоматичним бекфілом та захистом від блокувань.
 
 ## 🛠 Технологічний стек
-**Backend:** Python 3.14, FastAPI, Uvicorn  
+**Backend:** Python 3.12, FastAPI, Uvicorn  
 **Data & ML:** DuckDB, Pandas, Scikit-Learn, XGBoost, Imbalanced-learn  
 **AI & Scraping:** httpx, BeautifulSoup4, Google GenAI SDK, Xiaomi MiMo v2.5 Pro API  
 **DevOps:** Loguru, Sentry  
