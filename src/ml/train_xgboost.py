@@ -96,7 +96,7 @@ def train_xgboost():
     print(f"Базовий Win Rate у вибірці: {y.mean():.4f}")
 
     # Зберігаємо модель
-    models_dir = PROJECT_ROOT / "data" / "models"
+    models_dir = Path(SETTINGS.models_dir)
     models_dir.mkdir(parents=True, exist_ok=True)
     model_path = models_dir / "xgboost.pkl"
     joblib.dump(xgb_model, model_path)

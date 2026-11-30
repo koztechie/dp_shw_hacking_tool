@@ -8,7 +8,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 import duckdb
 from src.logger import logger
-from config.settings import DB_PATH
+from config.settings import DB_PATH, SETTINGS
 
 try:
     import sentry_sdk
@@ -22,7 +22,7 @@ def log_experiment(model_name: str, params: dict, metrics: dict, model_obj) -> s
     run_id = str(uuid.uuid4())
     
     # Створюємо директорію Model Registry
-    registry_dir = PROJECT_ROOT / "data" / "models" / "registry"
+    registry_dir = Path(SETTINGS.models_dir) / "registry"
     registry_dir.mkdir(parents=True, exist_ok=True)
     
     # Зберігаємо фізичний файл (артефакт) моделі з унікальним ID
