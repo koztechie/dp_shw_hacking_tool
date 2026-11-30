@@ -1,6 +1,7 @@
 import pytest
 import tempfile
 import shutil
+import time
 from pathlib import Path
 import duckdb
 import pickle
@@ -217,6 +218,44 @@ def patch_db_settings(test_db):
     SETTINGS.db_path = test_db
     
     yield
-    
+
+    # Етап 10 PLAN_64: дренуємо чергу аудиту в ТЕСТОВУ БД, поки db_path ще
+    # перенаправлений. Інакше фоновий воркер (кожні 5 с) встигає записати
+    # тестові запити в РЕАЛЬНУ audit_log у момент між тестами — перевірено:
+    # до цього фіксувалось 11 сторонніх рядків у data/dp_shw.duckdb.
+    try:
+        from src.api.middleware import _audit_queue, _audit_flush_event
+
+        if _audit_queue:
+            _audit_flush_event.set()
+            for _ in range(40):  # максимум ~2 с, зазвичай 0
+                if not _audit_queue:
+                    break
+                time.sleep(0.05)
+    except Exception:
+        pass
+
     DuckDBPool.shutdown()
     SETTINGS.db_path = original_path
+
+
+@pytest.fixture(autouse=True)
+def redirect_models_dir(test_data_dir):
+    """Етап 10 PLAN_64: тести НЕ пишуть у реальний `data/models`.
+
+    Усі артефакти моделей (best_model.pkl, ensemble.pkl, feature_names.pkl,
+    metrics_history.jsonl, last_train_*.txt, registry/) проходять через
+    `SETTINGS.models_dir` — тепер це єдине джерело правди, і воно
+    перенаправляється в тестову директорію.
+
+    Гард: після повного прогону `find data -type f -newer <знімок>` має бути
+    порожнім (перевіряється етапом 10 PLAN_64).
+    """
+    from config.settings import SETTINGS
+
+    original = SETTINGS.models_dir
+    target = test_data_dir / "data" / "models"
+    target.mkdir(parents=True, exist_ok=True)
+    SETTINGS.models_dir = target
+    yield
+    SETTINGS.models_dir = original

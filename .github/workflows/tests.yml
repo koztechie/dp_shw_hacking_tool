@@ -37,4 +37,4 @@ jobs:
         MODEL_SIGN_KEY: "ci-test-hmac-key-not-for-prod-use-only"
         CSRF_SECRET: "ci-test-csrf-secret-not-for-prod-use"
       run: |
-        pytest
+        pytest -x --maxfail=3

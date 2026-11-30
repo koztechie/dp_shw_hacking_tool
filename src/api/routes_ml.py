@@ -11,7 +11,8 @@ from src.api.core import (
 )
 from src.ui.i18n.system import t
 from src.logger import logger
-from config.settings import DB_PATH
+from config.settings import DB_PATH, SETTINGS
+from pathlib import Path
 import json
 import contextlib
 
@@ -217,15 +218,15 @@ async def retrain_check():
         if "con" in locals():
             con.close()
 
-    count_file = PROJECT_ROOT / "data" / "models" / "last_train_count.txt"
+    count_file = Path(SETTINGS.models_dir) / "last_train_count.txt"
     last_count = 0
     if count_file.exists():
         with contextlib.suppress(BaseException):
             last_count = int(count_file.read_text(encoding="utf-8").strip())
 
-    has_model = (PROJECT_ROOT / "data" / "models" / "best_model.pkl").exists()
+    has_model = (Path(SETTINGS.models_dir) / "best_model.pkl").exists()
     # import time as _time
-    cooldown_file = PROJECT_ROOT / "data" / "models" / "last_train_time.txt"
+    cooldown_file = Path(SETTINGS.models_dir) / "last_train_time.txt"
     if cooldown_file.exists():
         with contextlib.suppress(BaseException):
             if (
@@ -272,11 +273,11 @@ def run_ml_pipeline():
         con = get_connection(read_only=True)
         current_count = con.execute("SELECT COUNT(*) FROM hackathons").fetchone()[0]
         con.close()
-        count_file = PROJECT_ROOT / "data" / "models" / "last_train_count.txt"
+        count_file = Path(SETTINGS.models_dir) / "last_train_count.txt"
         count_file.parent.mkdir(parents=True, exist_ok=True)
         count_file.write_text(str(current_count), encoding="utf-8")
         # import time as _time
-        (PROJECT_ROOT / "data" / "models" / "last_train_time.txt").write_text(
+        (Path(SETTINGS.models_dir) / "last_train_time.txt").write_text(
             str(_time.time()), encoding="utf-8"
         )
     except Exception as e:

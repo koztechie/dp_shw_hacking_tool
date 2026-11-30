@@ -11,16 +11,10 @@ from src.ml.experiment_tracker import log_experiment, generate_weekly_report
 from src.ml.train_xgboost import train_xgboost
 from src.ml.train_ensemble import optimize_hyperparameters
 
-import pathlib as _pl
-
-def _ensure_model_dir():
-    """Створює data/models/ з dummy best_model.pkl для HMAC-підпису в CI."""
-    model_dir = _pl.Path("data/models")
-    model_dir.mkdir(parents=True, exist_ok=True)
-    dummy = model_dir / "best_model.pkl"
-    if not dummy.exists():
-        dummy.write_bytes(b"dummy-model-bytes-for-ci-hmac")
-
+# Етап 10 PLAN_64: _ensure_model_dir() видалено — він писав dummy-байти в
+# РЕАЛЬНИЙ data/models/best_model.pkl і ніде не викликався (мертвий код).
+# Шлях артефактів тепер один (config.settings.SETTINGS.models_dir), а тестові
+# фікстури перенаправляють його на tmp (tests/conftest.py::redirect_models_dir).
 
 
 class TestMLPipeline:

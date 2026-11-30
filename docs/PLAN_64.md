@@ -242,11 +242,21 @@
 > - **Виправлено по ходу:** я зреалізував неточний розподіл по каталогах у першій версії звіту (217/27 замість 193/51) — перерахував із `--collect-only` і виправив до коміту.
 > - **Приймання:** звіт існує і містить конкретні nodeid ✓ (4 штуки, див. §3).
 
-#### Етап 10. Тести не мають псувати продакшен-дані
+#### Етап 10. Тести не мають псувати продакшен-дані ✅ (2026-11-30)
 - **Кроки:** ① `tests/unit/test_ml_pipeline.py:15-22` пише dummy-байти в **реальний** `data/models/best_model.pkl` (F10) → перенаправити на `tmp_path` через фікстуру `monkeypatch` шляхів `settings.models_dir`; ② те саме для `checksums.txt`, `metrics_history.jsonl`; ③ прибрати з `addopts` постійні `-x --maxfail=3` (залишити в CI-команді), `--cov-report=html` лишити опціональним (швидкість); ④ `data/models/*` відновити з резервної копії або перестворити на етапі 27.
 - **Приймання:** `git status data/models` чистий після повного прогону тестів; `find . -newer` не показує модифікацій у `data/`.
 - **Антикрихкість:** стресор «тест = руйнування даних» → гард-фікстура; відкат = резервна копія `data/backups/`.
 - **Час:** 1–2 год.
+
+> **✅ ВИКОНАНО 2026-11-30**
+> - **Виміряно ДО (знімок mtime/size усього `data/`):** повний прогін тестів **перезаписував 7 файлів** у `data/models/`: `best_model.pkl`, `best_model.sig`, `ensemble.pkl`, `feature_names.pkl`, `last_train_count.txt`, `last_train_time.txt`, `metrics_history.jsonl` (**1980 → 2112 байт** — історія метрик росла від тестів).
+> - **① `test_ml_pipeline.py`:** функція `_ensure_model_dir()` виявилась **мертвою** (0 викликів) — видалено разом з імпортом `pathlib`; реальними письменниками були `train_xgboost()` і `train_ensemble()` у тих самих тестах.
+> - **② Шлях артефактів зведено до одного джерела правди `SETTINGS.models_dir`** (було 6 розкиданих виразів): `train_xgboost.py`, `train_model.py`, `train_ensemble.py` (там був навіть **відносний** `Path("data/models")`), `experiment_tracker.py`, `routes_ml.py` (5 місць), `drift_detector.py` (2 місця). Нова autouse-фікстура `tests/conftest.py::redirect_models_dir` перенаправляє `SETTINGS.models_dir` на тестову директорію.
+> - **② Гонку з аудитом убито:** фоновий воркер `audit_log` (кожні 5 с) встигав записати **тестові запити в реальну `audit_log`** (зафіксовано: 15 → **26 рядків**, з позначками `/analyze/url 400`, `/cache/clear 200` від тестів). Виправлення: `patch_db_settings` при виході **дренує чергу в тестову БД, поки `db_path` ще перенаправлений**. Сторонні рядки в аудиті лишаються як свідчення (чистити аудит — гірше, ніж лишити шум), запобіжник не дає їм з'являтись надалі.
+> - **③ `pytest.ini`:** прибрано постійні `-x --maxfail=3` (локальний прогін тепер показує **всі** падіння) і `--cov-report=html` (швидкість; генерується за потреби `--cov-report=html`). Швидкий fail перенесено в CI: `pytest -x --maxfail=3` у `.github/workflows/tests.yml`.
+> - **④ `data/models`:** `metrics_history.jsonl` — **16 із 16 записів мали `data_samples: 15`**, тобто всі були тестовими → перенесено в `data/models/_quarantine_20261130/metrics_history_test_only.jsonl` із `README.txt` (активного файлу немає; створює лише реальне тренування). **Модельні артефакти** (0-байтний `best_model.pkl`, невалідний `best_model.sig`, 0-байтні `ensemble.pkl`/`feature_names.pkl`) **свідомо лишено до етапу 27**: відновлення потребує перепідписання HMAC і звірки з feature-набором (етапи 30/35), а напіввідновлений стан був би гіршим за явно позначений зламаний.
+> - **Приймання:** повний прогін (245 passed, exit 0) → **`find data -type f` : ЖОДНОЇ ЗМІНИ (0 файлів)** ✓ · `git status data/models` → **чисто** ✓.
+> - **Знайдено по ходу (поза первинним переліком):** `drift_detector.py` теж писав `last_train_*` через `PROJECT_ROOT` — без цього правки етапу вистачило б лише наполовину (залишалось 2 файли).
 
 #### Етап 11. Мертві й порожні тести
 - **Кроки:** ① 5 файлів по 0 байт (`test_url_validation.py`, `test_db_operations.py`, `test_ml_pipeline.py`, `test_backup_restore.py`, `test_load_limits.py`) → написати хоча б 3 сенсовні тести кожен **або** видалити (рішення за етапом: спершу написати для backup/URL, решту видалити); ② `tests/e2e/test_full_workflow.py` (1 тест) розширити етапом 49; ③ `tests/debug/*` — виключити з `testpaths` (зараз `testpaths=tests` захоплює `tests/debug/test_perfect_prediction.py`).

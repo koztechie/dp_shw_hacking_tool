@@ -48,7 +48,7 @@ def train():
         print(f"  {feature:<25}: {val:.4f}")
 
     # Безпечно створюємо папку для моделей
-    models_dir = PROJECT_ROOT / "data" / "models"
+    models_dir = Path(SETTINGS.models_dir)
     models_dir.mkdir(parents=True, exist_ok=True)
 
     # Зберігаємо модель

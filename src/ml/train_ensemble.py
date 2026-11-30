@@ -5,6 +5,8 @@ import joblib
 
 from pathlib import Path
 
+from config.settings import SETTINGS  # шлях артефактів — одне джерело правди
+
 import numpy as np
 
 
@@ -160,7 +162,9 @@ def train_ensemble():
     print(f"🌟 Точність моделі: {pr_auc * 100:.0f}% (середня). Бажано >50%. (Оптимальний поріг: {best_threshold:.4f})")
 
     # Зберігаємо як єдиний об'єкт
-    models_dir = Path("data/models")
+    # Шлях — з SETTINGS.models_dir (одне джерело правди): у тестах це
+    # перенаправляється на tmp, щоб тести не псували реальні артефакти (етап 10)
+    models_dir = Path(SETTINGS.models_dir)
     models_dir.mkdir(parents=True, exist_ok=True)
 
     ensemble = {"rf": rf, "xgb": xgb, "weights": (0.4, 0.6), "threshold": best_threshold}

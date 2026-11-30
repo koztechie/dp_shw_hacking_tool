@@ -10,7 +10,7 @@ from scipy.stats import chi2_contingency, ks_2samp
 # Гарантуємо правильні шляхи імпорту
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
-from config.settings import DB_PATH  # noqa: E402
+from config.settings import DB_PATH, SETTINGS  # noqa: E402
 from src.logger import logger  # noqa: E402
 
 
@@ -63,11 +63,11 @@ def trigger_retraining():
             con = _duckdb.connect(DB_PATH, read_only=True)
             current_count = con.execute("SELECT COUNT(*) FROM hackathons").fetchone()[0]
             con.close()
-            count_file = PROJECT_ROOT / "data" / "models" / "last_train_count.txt"
+            count_file = Path(SETTINGS.models_dir) / "last_train_count.txt"
             count_file.parent.mkdir(parents=True, exist_ok=True)
             count_file.write_text(str(current_count), encoding="utf-8")
 
-            time_file = PROJECT_ROOT / "data" / "models" / "last_train_time.txt"
+            time_file = Path(SETTINGS.models_dir) / "last_train_time.txt"
             time_file.write_text(str(_time.time()), encoding="utf-8")
         except Exception as count_err:
             logger.warning(f"Не вдалось оновити last_train_count.txt: {count_err}")
