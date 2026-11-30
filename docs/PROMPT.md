@@ -1,9 +1,9 @@
 Виконай це завдання:
 ```
-#### Етап 10. Тести не мають псувати продакшен-дані
-- **Кроки:** ① `tests/unit/test_ml_pipeline.py:15-22` пише dummy-байти в **реальний** `data/models/best_model.pkl` (F10) → перенаправити на `tmp_path` через фікстуру `monkeypatch` шляхів `settings.models_dir`; ② те саме для `checksums.txt`, `metrics_history.jsonl`; ③ прибрати з `addopts` постійні `-x --maxfail=3` (залишити в CI-команді), `--cov-report=html` лишити опціональним (швидкість); ④ `data/models/*` відновити з резервної копії або перестворити на етапі 27.
-- **Приймання:** `git status data/models` чистий після повного прогону тестів; `find . -newer` не показує модифікацій у `data/`.
-- **Антикрихкість:** стресор «тест = руйнування даних» → гард-фікстура; відкат = резервна копія `data/backups/`.
+#### Етап 11. Мертві й порожні тести
+- **Кроки:** ① 5 файлів по 0 байт (`test_url_validation.py`, `test_db_operations.py`, `test_ml_pipeline.py`, `test_backup_restore.py`, `test_load_limits.py`) → написати хоча б 3 сенсовні тести кожен **або** видалити (рішення за етапом: спершу написати для backup/URL, решту видалити); ② `tests/e2e/test_full_workflow.py` (1 тест) розширити етапом 49; ③ `tests/debug/*` — виключити з `testpaths` (зараз `testpaths=tests` захоплює `tests/debug/test_perfect_prediction.py`).
+- **Приймання:** `pytest --collect-only -q` не виконує ML-код на import; кількість тестів ≥ 225 і не падає далі.
+- **Антикрихкість:** фальшиво-зелений прогін гірший за червоний → гард: звірка очікуваної кількості тестів у CI.
 - **Час:** 1–2 год.
 ```
 

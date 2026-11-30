@@ -1,7 +1,10 @@
 # TESTS_STATUS — звіт стану тестів
 
-**Дата:** 2026-11-30 · **Середовище:** Python 3.12.16, `requirements.lock.txt` (106 пакетів) · **Коміт:** `928660f`
-Це виміряна база для наступних етапів (10–16): без неї «покращення» неможливо довести.
+**Дата:** 2026-11-30 · **Оновлено:** 2026-12-01 (після етапів 10–11 `PLAN_64.md`) · **Коміт:** `a839a88`+ (див. `git log`)
+Середовище: Python 3.12.16, `requirements.lock.txt` (106 пакетів).
+Це виміряна база для наступних етапів (12–16): без неї «покращення» неможливо довести.
+
+> **Оновлення 2026-12-01:** 245 → **272 тестів** (етап 11: +23 URL-SSRF, +4 бекап, −3 порожні файли); покриття 67.58% → **67.90%**; прибрано постійні `-x/--maxfail`; тести більше не пишуть у `data/` (етап 10).
 
 ---
 
@@ -9,20 +12,19 @@
 
 | # | Команда | Результат | Час |
 |---|---|---|---|
-| ① | `venv/bin/python -m pytest -q -o addopts="" -p no:cacheprovider --timeout=120` (без `-x`, без покриття) | **245 зібрано · 245 пройшло · 0 впало** | 51.0 c |
-| ② | `venv/bin/python -m pytest -p no:cacheprovider` (штатні `addopts`: `--cov=src`, `--cov-fail-under=65`, `-x`, `--maxfail=3`, `timeout=60`) | **245 passed**, покриття **67.58%** (гейт 65% пройдено), exit **0** | 77.0 c |
+| ① | `venv/bin/python -m pytest -q -o addopts="" -p no:cacheprovider --timeout=120` (без `-x`, без покриття) | **272 зібрано · 272 пройшло · 0 впало** | ~51 c |
+| ② | `venv/bin/python -m pytest -p no:cacheprovider` (штатні `addopts`: `--cov=src`, `--cov-fail-under=65`, `timeout=60`) | **272 passed**, покриття **67.90%** (гейт 65% пройдено), exit **0** | 81 c |
 
 **Падіння в поточному прогоні: 0** (доказ — обидві команди вище, exit-коди 0).
 
-## 2. Склад набору (245)
+## 2. Склад набору (272)
 
 | Каталог | Тестів | Найбільші файли |
 |---|---|---|
-| `tests/unit/` | 193 | `test_coverage_boost.py` 30, `test_scraper.py` 19, `test_circuit_breaker.py` 12, `test_ui_errors.py` 10, `test_ml_pipeline.py` 10 |
-| `tests/integration/` | 51 | **`test_csrf_protection.py` 29** (додано етапом 7), `test_api_endpoints.py` 18, `test_chaos.py` 4 |
-| `tests/e2e/` | 1 | `test_full_workflow.py` |
-| `tests/performance/` | 0 | `test_load_limits.py` — **порожній файл** (0 байт) |
-| **Разом** | **245** | |
+| `tests/unit/` | 216 | `test_coverage_boost.py` 30, **`test_url_validation.py` 23** (етап 11), `test_scraper.py` 19 |
+| `tests/integration/` | 55 | `test_csrf_protection.py` 29, `test_api_endpoints.py` 18, **`test_backup_restore.py` 4** (етап 11), `test_chaos.py` 4 |
+| `tests/e2e/` | 1 | `test_full_workflow.py` (розширення — етап 49) |
+| `tests/performance/` | 0 | файлів тестів немає (порожній `test_load_limits.py` видалено) |
 
 ## 3. Відомі падіння (з конкретними nodeid)
 
@@ -60,9 +62,13 @@
 
 Найкраще серед великих: `hackathon_selector.py` 88.1%, **`middleware.py` 85.7%** (CSRF, етап 7), `routes_analyze.py` 72.6%, `ai_client.py` 72.3%, `train_ensemble.py` 72.3%.
 
-## 5. Порожні тест-файли (F19) — досі 0 тестів
+## 5. Порожні тест-файли (F19) — ✅ вирішено етапом 11
 
-`tests/unit/test_url_validation.py` · `tests/unit/test_db_operations.py` · `tests/integration/test_ml_pipeline.py` · `tests/integration/test_backup_restore.py` · `tests/performance/test_load_limits.py` (усі 0 байт).
+Станом на 2026-12-01 **порожніх тест-файлів немає (0)**:
+
+* **написано:** `tests/unit/test_url_validation.py` (23 тести SSRF, зокрема DNS-rebinding), `tests/integration/test_backup_restore.py` (4 справжні тести бекапу);
+* **видалено:** `tests/unit/test_db_operations.py`, `tests/integration/test_ml_pipeline.py`, `tests/performance/test_load_limits.py`;
+* додано `--ignore=tests/debug` у `addopts` і CI-гард «≥ 225 тестів».
 
 ## 6. Зв'язок із фактами F10–F22
 
@@ -76,11 +82,12 @@
 | F21 (OpenRouter вимкнено) | `ai_client`-тести проходять з моками; рівень не перевіряється по-справжньому — етап 40 |
 | F22 (бруд кешу, `tests/debug/*`) | `test_perfect_prediction.py` перейменовано (етап 2); **`lastfailed` досі брудний** — етап 11 |
 
-## 7. Наступні кроки (етапи 10–16)
+## 7. Наступні кроки (етапи 12–16)
 
-1. **Етап 10:** тести не мають писати в реальний `data/models/` (F10/F12); прибрати `-x/--maxfail` з постійних `addopts`.
-2. **Етап 11:** написати або видалити 5 порожніх файлів; `pytest --cache-clear`; виключити `tests/debug` зі збору.
-3. **Етап 12:** підняти покриття критичних для точності шляхів (`hackathon_parser`, `scorer`, `pipeline`) і зафіксувати гейт = поточне − 1.
-4. **Етапи 13–16:** CI (unit на push, integration на PR), `scripts/check.sh`, метрики ШІ-викликів, логи.
+1. ~~**Етап 10:** тести не пишуть у `data/models`~~ ✅ (2026-11-30): шлях артефактів → `SETTINGS.models_dir`, `find data -type f` → 0 змін.
+2. ~~**Етап 11:** порожні файли, кеш, `tests/debug`~~ ✅ (2026-12-01): 5 файлів вирішено, `--ignore=tests/debug`, CI-гард ≥ 225.
+3. **Етап 12:** підняти покриття критичних для точності шляхів (`hackathon_parser` 13%, `scorer` 18%, `pipeline` 22%) і зафіксувати гейт = поточне − 1.
+4. **Етап 13:** CI — розділення unit/integration, перевірка шляхів (`grep "mavi-step"`), скан секретів.
+5. **Етапи 14–16:** `scripts/check.sh`, метрики ШІ-викликів (`ai_calls`), ротація логів.
 
 **Не робити:** піднімати `--cov-fail-under` заради цифр — поріг рухається лише після фактичного росту покриття.
