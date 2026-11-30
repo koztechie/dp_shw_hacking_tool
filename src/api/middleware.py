@@ -16,6 +16,35 @@ import duckdb
 _audit_queue: deque = deque(maxlen=1000)
 _audit_flush_event = threading.Event()
 
+
+# ─── CSRF-токен: HMAC(secret, "local:<година>") ─────────────────
+# Часове вікно (1 год) дає токену термін життя без сесій; перевіряємо
+# поточне і попереднє вікно, щоб не ламати запит на межі години.
+# Один файл джерела правди: генерує і перевіряє middleware,
+# віддає маршрут GET /api/csrf-token (етап 7 PLAN_64).
+import hashlib
+import time
+
+
+def _generate_csrf_token(secret: str, session_id: str = "local") -> str:
+    """HMAC-токен на основі секрету + часового вікна (1 година)."""
+    window = int(time.time()) // 3600
+    msg = f"{session_id}:{window}".encode()
+    return hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
+
+
+def _verify_csrf_token(token: str, secret: str, session_id: str = "local") -> bool:
+    """Перевіряє токен для поточного та попереднього вікна."""
+    if not token or not secret:
+        return False
+    window = int(time.time()) // 3600
+    for w in (window, window - 1):
+        msg = f"{session_id}:{w}".encode()
+        expected = hmac.new(secret.encode(), msg, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(token, expected):
+            return True
+    return False
+
 def _audit_flush_worker():
     """Фоновий потік: записує audit log batch-ами раз на 5 секунд."""
     while True:
@@ -113,6 +142,11 @@ def setup_middlewares(app):
             env = os.getenv("ENV", "production").lower()
             is_testing = env in ("testing", "test", "ci")
 
+            # Шар походження (Origin/Referer) діє ЗАВЖДИ — у тестах він теж
+            # перевіряється (контракт tests/integration/test_api_endpoints.py).
+            # Шар токена вмикається лише в робочому режимі: тестові клієнти
+            # не мають сесії, а реальний захист перевіряє окремий тест
+            # tests/integration/test_csrf_protection.py з ENV=production.
             from config.settings import SETTINGS
             csrf_secret = SETTINGS.csrf_secret or os.getenv("CSRF_SECRET")
             if not csrf_secret or csrf_secret == "your_random_secret_min_32_chars":
@@ -129,36 +163,31 @@ def setup_middlewares(app):
             referer = request.headers.get("Referer") or request.headers.get("referer")
             csrf_token = request.headers.get("X-CSRF-Token") or request.headers.get("x-csrf-token")
 
-            # Testing: TestClient не надсилає Origin -> пропускаємо.
-            # Явний Origin (security-тести, напр. evil.com) -> валідуємо нижче.
-            if is_testing and not origin and not referer:
-                return await call_next(request)
-
             allowed_hosts = ["127.0.0.1:8000", "localhost:8000", "localhost:5173", "localhost:3000"]
             host = request.headers.get("Host")
             if host and host not in allowed_hosts:
                 allowed_hosts.append(host)
 
-            # from urllib.parse import urlparse
-            if origin or referer:
-                if origin:
-                    parsed = urlparse(origin)
-                    if parsed.netloc and parsed.netloc not in allowed_hosts:
-                        logger.critical(f"🚨 CSRF БЛОКОВАНО: Спроба запиту з підозрілого Origin: {origin}")
-                        return JSONResponse({"status": "error", "error": "CSRF Protection: Request blocked due to untrusted Origin."}, status_code=403)
-                elif referer:
-                    parsed = urlparse(referer)
-                    if parsed.netloc and parsed.netloc not in allowed_hosts:
-                        logger.critical(f"🚨 CSRF БЛОКОВАНО: Спроба запиту з підозрілого Referer: {referer}")
-                        return JSONResponse({"status": "error", "error": "CSRF Protection: Request blocked due to untrusted Referer."}, status_code=403)
-            else:
-                if not csrf_token:
-                    logger.critical("🚨 CSRF БЛОКОВАНО: Відсутні Origin/Referer та CSRF Token")
-                    return JSONResponse({"status": "error", "error": "CSRF Protection: Missing Origin/Referer and CSRF Token."}, status_code=403)
-                expected_token = csrf_secret
-                if not hmac.compare_digest(csrf_token, expected_token):
-                    logger.critical("🚨 CSRF БЛОКОВАНО: Невалідний CSRF Token")
-                    return JSONResponse({"status": "error", "error": "CSRF Protection: Invalid CSRF Token."}, status_code=403)
+            # ── Шар 1: походження запиту (якщо клієнт його надіслав) ──────
+            if origin:
+                parsed = urlparse(origin)
+                if parsed.netloc and parsed.netloc not in allowed_hosts:
+                    logger.critical(f"🚨 CSRF БЛОКОВАНО: Спроба запиту з підозрілого Origin: {origin}")
+                    return JSONResponse({"status": "error", "error": "CSRF Protection: Request blocked due to untrusted Origin."}, status_code=403)
+            elif referer:
+                parsed = urlparse(referer)
+                if parsed.netloc and parsed.netloc not in allowed_hosts:
+                    logger.critical(f"🚨 CSRF БЛОКОВАНО: Спроба запиту з підозрілого Referer: {referer}")
+                    return JSONResponse({"status": "error", "error": "CSRF Protection: Request blocked due to untrusted Referer."}, status_code=403)
+
+            # ── Шар 2: HMAC-токен — ОБОВ'ЯЗКОВИЙ у робочому режимі ───────
+            # Браузер отримує його з GET /api/csrf-token (див. static/js/app.js).
+            if not is_testing and not _verify_csrf_token(csrf_token, csrf_secret):
+                logger.critical("🚨 CSRF БЛОКОВАНО: Відсутній або невалідний CSRF Token")
+                return JSONResponse(
+                    {"status": "error", "error": "CSRF Protection: Missing or invalid CSRF Token."},
+                    status_code=403,
+                )
         return await call_next(request)
 
     @app.middleware("http")
