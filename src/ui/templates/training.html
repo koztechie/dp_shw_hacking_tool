@@ -191,9 +191,16 @@
             cancelText: "{{ t('confirm.reset_db.no') }}",
             onConfirm: async () => {
                 try {
-                    const res = await fetch('/training/reset', { method: 'POST' });
+                    const res = await fetch('/training/reset', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                        body: 'confirm=DELETE'
+                    });
                     if (res.ok) location.reload();
-                    else alert("Помилка очищення БД.");
+                    else {
+                        const data = await res.json().catch(() => ({}));
+                        alert(data.error || "Помилка очищення БД.");
+                    }
                 } catch (e) {
                     alert("Помилка мережі: " + e);
                 }

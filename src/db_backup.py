@@ -11,7 +11,9 @@ from src.logger import logger
 from config.settings import DB_PATH
 
 def backup_database():
-    backup_dir = PROJECT_ROOT / "data" / "backups"
+    # Каталог бекапів завжди поруч із поточною БД (одна правда, етап 5 PLAN_64):
+    # для типового data/dp_shw.duckdb це data/backups, як і раніше.
+    backup_dir = Path(DB_PATH).parent / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
     
     if not DB_PATH.exists():

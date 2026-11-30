@@ -203,8 +203,13 @@ MIGRATIONS = [
         readme_length INTEGER,
         commit_count_48h INTEGER,
         project_url VARCHAR,
-        scraped_at TIMESTAMP DEFAULT current_timestamp,
-        FOREIGN KEY (hackathon_id) REFERENCES hackathons(id)
+        scraped_at TIMESTAMP DEFAULT current_timestamp
+        -- FOREIGN KEY (hackathon_id) REFERENCES hackathons(id) прибрано (етап 5 PLAN_64):
+        -- у DuckDB 1.5.x FK робить таблицю-батька НЕВИДАЛЮВАНОЮ (DELETE/TRUNCATE
+        -- падає з внутрішньою помилкою і валить з'єднання, а DROP блокується
+        -- застарілим записом каталогу). Цілісність забезпечує застосунок:
+        -- скрапер додає хакатон перед проєктом, feature_store — перед ознаками,
+        -- а інтегральність перевіряють тести (tests/integrity, етап 26).
     );
     CREATE TABLE IF NOT EXISTS features (
         project_id VARCHAR PRIMARY KEY,
@@ -229,8 +234,8 @@ MIGRATIONS = [
         repo_issues INTEGER DEFAULT 0,
         days_before_deadline INTEGER DEFAULT 0,
         prize_per_team FLOAT DEFAULT 0.0,
-        organizer_reputation INTEGER DEFAULT 0,
-        FOREIGN KEY (project_id) REFERENCES projects(id)
+        organizer_reputation INTEGER DEFAULT 0
+        -- FOREIGN KEY (project_id) REFERENCES projects(id) прибрано — див. коментар вище.
     );
     CREATE TABLE IF NOT EXISTS predictions (
         id VARCHAR PRIMARY KEY,
@@ -285,6 +290,59 @@ MIGRATIONS = [
     CREATE INDEX IF NOT EXISTS idx_feedback_prediction_id ON feedback(prediction_id);
     """
 ]
+
+def reset_training_tables(con) -> dict:
+    """Очищує навчальні таблиці й повертає кількість видалених рядків (етап 5 PLAN_64).
+
+    ЧОМУ `CREATE OR REPLACE`, А НЕ `DELETE`: у DuckDB 1.5.6 будь-який
+    DELETE/TRUNCATE з таблиці, на яку посилається FOREIGN KEY, падає з
+    внутрішньою помилкою «Attempting to dereference an optional pointer that is
+    not set» і **валить усе з'єднання** (перевірено на реальній базі).
+    `CREATE OR REPLACE` проходить повз цей шлях і відновлює таблицю з повною
+    схемою (PRIMARY KEY, NOT NULL, DEFAULT, FOREIGN KEY) з того самого DDL,
+    що й init_db — джерело правди одне: MIGRATIONS.
+
+    Таблиці без FK (predictions, feedback) чистяться звичайним DELETE.
+    """
+    counts: dict = {}
+    ddl_v0 = MIGRATIONS[0]
+    ddl_v1 = MIGRATIONS[1]
+
+    # 1) Таблиці, що мають FK-дочірні залежності: перебудова порожніх
+    for name in ("features", "projects", "hackathons"):
+        stmt = _extract_create_table(ddl_v0, name)
+        if not stmt:
+            logger.error(f"DDL для таблиці {name} не знайдено — пропущено")
+            continue
+        counts[name] = con.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
+        replace_stmt = stmt.replace("CREATE TABLE IF NOT EXISTS", "CREATE OR REPLACE TABLE", 1)
+        con.execute(replace_stmt)
+
+    # 2) Таблиці без FK: звичайне видалення рядків
+    for name in ("predictions", "feedback"):
+        counts[name] = con.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
+        con.execute(f"DELETE FROM {name}")
+
+    # 3) Повторне застосування v1 (ALTER ... IF NOT EXISTS / CREATE INDEX IF NOT
+    # EXISTS) — відновлює колонку has_video та індекси, знищені разом із таблицями.
+    con.execute(ddl_v1)
+
+    logger.info(f"🧹 Навчальні таблиці очищено: {counts}")
+    return counts
+
+
+def _extract_create_table(ddl: str, table_name: str) -> str:
+    """Витягує один `CREATE TABLE IF NOT EXISTS <name> (...)` з тексту DDL."""
+    prefix = ["CREATE", "TABLE", "IF", "NOT", "EXISTS"]
+    for stmt in ddl.split(";"):
+        stmt = stmt.strip()
+        if not stmt:
+            continue
+        parts = stmt.split()
+        if len(parts) > len(prefix) and parts[:len(prefix)] == prefix and parts[len(prefix)] == table_name:
+            return stmt
+    return ""
+
 
 def init_db():
     """
