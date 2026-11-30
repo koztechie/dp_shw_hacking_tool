@@ -1,10 +1,10 @@
 Виконай це завдання:
 ```
-#### Етап 2. Прибирання сміття (via negativa)
-- **Кроки:** ① видалити 13 `file_*_2026-07-*.py` (12 порожніх + 1 байт-у-байт дублікат `src/utils/__init__.py`); ② видалити 9 скриптів у корені (`fix_db.py`, `fix_syntax.py`, `test_*.py`, `update_techspec_db.py`), `uvicorn.log`, `data/dp_shw.duckdb.wal.corrupt`; ③ прибрати 21 каталог `pycache/` і сироту `src/dp-shw/**`; ④ `htmlcov/` і `.pytest_cache` — у `.gitignore`; ⑤ розібратися з `tests/debug/test_perfect_prediction.py` (підбирається pytest і виконує ML на import) — перейменувати без `test_` префікса; ⑥ `git clean -nd` перед видаленням.
-- **Приймання:** `find . -name 'file_*_2026*'` → 0; `python -c "import src.api.main"` (після етапу 3) не ламається; у корені 0 сторонніх `*.py`.
-- **Антикрихкість:** мертве не означає «залишимо на всякий» — прибране не може зламатись; відкат = `git checkout` (файли untracked, тож попередньо заархівувати у `/tmp/opencode/`).
-- **Час:** 30 хв.
+#### Етап 3. Відновлення середовища: uv + Python 3.12
+- **Кроки:** ① `pipx install uv` (або офіційний інсталятор); ② `uv python install 3.12`; ③ `uv venv --python 3.12 venv`; ④ додати до `requirements.txt` `sentence-transformers` (жорсткий import у `embedder.py`) і `shap` як опціональний; **прибрати `google-genai`** (ніде не імпортується); ⑤ `uv pip install --python venv/bin/python -r requirements.txt`; ⑥ `uv pip freeze > requirements.lock.txt`.
+- **Приймання:** `venv/bin/python -V` → 3.12.x; проходять `import duckdb, fastapi, sklearn, xgboost, sentence_transformers, pytest`; `import duckdb; duckdb.sql('select 42')` без SIGILL (перевірка F4).
+- **Антикрихкість:** стресор «залежності згнили/нема колес» → гард `requirements.lock.txt` + скрипт `scripts/check_env.sh` (імпорти + версії); відкат = перестворити venv з lock-файлу.
+- **Час:** 45–90 хв (мережа).
 ```
 
 Після виконання познач це завдання як завершене у файлі `/home/koztechie/projects/dp-shw-hacking-tool/docs/PLAN_64.md`.

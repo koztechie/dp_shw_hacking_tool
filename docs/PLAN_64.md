@@ -118,11 +118,23 @@
 > - **Приймання:** `find file_*` → 0 · сторонні `*.py` у корені → 0 · `pycache/` → 0 · `src/dp-shw` → немає · `python3 -m compileall -q src config tests` → **exit 0**. Пункт «`import src.api.main`» — після етапу 3 (залежності), як і записано в плані.
 > - **Інцидент під час роботи:** моя діагностична команда випадково виконала `git stash -- .gitignore`; відновлено одразу через `git stash pop`, `git stash list` → порожньо, зміна ціла. Занесено в реєстр уроків: діагностика з `git stash` заборонена без явної потреби.
 
-#### Етап 3. Відновлення середовища: uv + Python 3.12
+#### Етап 3. Відновлення середовища: uv + Python 3.12 ✅ (2026-11-30)
 - **Кроки:** ① `pipx install uv` (або офіційний інсталятор); ② `uv python install 3.12`; ③ `uv venv --python 3.12 venv`; ④ додати до `requirements.txt` `sentence-transformers` (жорсткий import у `embedder.py`) і `shap` як опціональний; **прибрати `google-genai`** (ніде не імпортується); ⑤ `uv pip install --python venv/bin/python -r requirements.txt`; ⑥ `uv pip freeze > requirements.lock.txt`.
 - **Приймання:** `venv/bin/python -V` → 3.12.x; проходять `import duckdb, fastapi, sklearn, xgboost, sentence_transformers, pytest`; `import duckdb; duckdb.sql('select 42')` без SIGILL (перевірка F4).
 - **Антикрихкість:** стресор «залежності згнили/нема колес» → гард `requirements.lock.txt` + скрипт `scripts/check_env.sh` (імпорти + версії); відкат = перестворити venv з lock-файлу.
 - **Час:** 45–90 хв (мережа).
+
+> **✅ ВИКОНАНО 2026-11-30**
+> - **①** `pipx install uv` → **uv 0.13.10** (`~/.local/bin`; якщо `uv` не знаходиться — `export PATH="$HOME/.local/bin:$PATH"`).
+> - **②** `uv python install 3.12` → **CPython 3.12.16**.
+> - **③** `uv venv --clear --python 3.12 venv` (`--clear` потрібен: старий venv уже існував і був неробочим).
+> - **④** `requirements.txt`: **додано** `sentence-transformers>=3.0.0`, **прибрано** `google-genai`, **додано секцію тестів** (`pytest`, `pytest-cov`, `pytest-timeout`, `pytest-mock` — без них `pytest.ini` із `timeout=`/`--cov` не працює), **`shap` лишився закоментованим** (опціональний, `xai_explainer` деградує без нього).
+> - **⑤** Встановлено **106 пакетів**. Два рішення: **torch лише CPU** (`torch==2.15.0+cpu` з `download.pytorch.org/whl/cpu`) — на диску було 15 ГБ, а CUDA-бібліотеки не вміщуються; і **`sentry-sdk[loguru]>=1.40.0,<3.0.0`** — без верхньої межі pip тягнув 3.0.2, яка прибрала опцію `send_default_pii` (`src/logger.py:61`) і **зламала старт застосунку** (`TypeError: Unknown option 'send_default_pii'`). Відкочено на 2.77.0, extra `loguru` дійсний.
+> - **⑥** `requirements.lock.txt` — 15 рядків шапки (повна інструкція відновлення з нуля) + **106 пінів**, дублікатів 0.
+> - **Гард:** створено `scripts/check_env.sh` (Python 3.12, 24 імпорти, `duckdb.sql('select 42')` без SIGILL, `torch +cpu`, звірка venv ↔ lock) → **exit 0**.
+> - **Приймання:** `venv/bin/python -V` → **3.12.16** ✓ · усі імпорти з приймання проходять ✓ · `select 42` → **42** (F4 підтверджено) ✓.
+> - **Бонус — закрито приймання етапу 2:** `python -c "import src.api.main"` → **OK, 14 маршрутів**, Sentry ініціалізується.
+> - **Урок:** незакріплена major-версія залежності зламала запуск; відтепер такі пакети мають верхню межу, а `scripts/check_env.sh` + `import src.api.main` (етап 14) — постійний гард.
 
 #### Етап 4. Синхронізація версій — одна правда
 - **Кроки:** ① README «Python 3.14» → 3.12; ② `start.sh`: при наявності робочого `venv/` не перевстановлювати пакети щозапуску (лише перевірка), при відсутності — `uv pip install -r requirements.lock.txt`; ③ `bootstrap_10k.sh:17` і `update_db.sh:27`: `pages=` → `max_pages=` (F16); ④ `config/features.py` (11 фіч) або синхронізувати з `feature_store.py` (18), або зробити посиланням — одне джерело правди.
