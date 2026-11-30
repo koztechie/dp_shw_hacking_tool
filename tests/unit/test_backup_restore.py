@@ -7,82 +7,83 @@ class TestBackupRestore:
     
     @patch("src.db_backup.shutil.copyfileobj")
     @patch("src.db_backup.shutil.copy2")
-    @patch("src.db_backup.DB_PATH")
-    def test_backup_database_success(self, mock_db_path, mock_copy2, mock_copyfileobj, tmp_path):
-        """Перевірка успішного бекапу бази даних."""
-        mock_db_path.exists.return_value = True
-        
-        # Використовуємо тимчасову папку для збереження бекапів
-        backup_dir = tmp_path / "data" / "backups"
-        
+    def test_backup_database_success(self, mock_copy2, mock_copyfileobj, tmp_path):
+        """Перевірка успішного бекапу бази даних.
+
+        Правило (етап 5/6 PLAN_64): каталог бекапів завжди ПОРУЧ із БД,
+        тому шляхи берутьо з DB_PATH, а не з PROJECT_ROOT.
+        """
+        db = tmp_path / "data" / "dp_shw.duckdb"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        db.write_bytes(b"dummy")
+
         def fake_copy2(src, dst):
             with open(dst, 'wb') as f:
                 f.write(b"dummy")
         mock_copy2.side_effect = fake_copy2
-        
-        with patch("src.db_backup.PROJECT_ROOT", tmp_path):
+
+        with patch("src.db_backup.DB_PATH", db):
             backup_database()
-            
-            # Перевіряємо створення папки
-            assert backup_dir.exists()
-            
+
+            # Перевіряємо створення папки поруч із БД
+            assert (tmp_path / "data" / "backups").exists()
+
             # Перевіряємо копіювання
             mock_copy2.assert_called_once()
             mock_copyfileobj.assert_called_once()
 
     @patch("src.db_backup.shutil.copy2")
-    @patch("src.db_backup.DB_PATH")
-    def test_backup_database_missing_db(self, mock_db_path, mock_copy2, tmp_path):
+    def test_backup_database_missing_db(self, mock_copy2, tmp_path):
         """Якщо БД відсутня, бекап не виконується."""
-        mock_db_path.exists.return_value = False
-        
-        with patch("src.db_backup.PROJECT_ROOT", tmp_path):
+        with patch("src.db_backup.DB_PATH", tmp_path / "data" / "missing.duckdb"):
             backup_database()
-            
+
             mock_copy2.assert_not_called()
 
-    @patch("src.db_backup.DB_PATH")
-    def test_backup_database_rotation(self, mock_db_path, tmp_path):
+    def test_backup_database_rotation(self, tmp_path):
         """Антикрихкість: збереження лише 7 останніх копій, щоб уникнути переповнення диска."""
-        mock_db_path.exists.return_value = True
-        
+        db = tmp_path / "data" / "dp_shw.duckdb"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        db.write_bytes(b"dummy")
+
         backup_dir = tmp_path / "data" / "backups"
         backup_dir.mkdir(parents=True)
-        
+
         # Створюємо 10 старих файлів бекапів
         for i in range(10):
             f = backup_dir / f"dp_shw_test_{i}.duckdb.gz"
             f.touch()
-            
-        with patch("src.db_backup.PROJECT_ROOT", tmp_path), \
+
+        with patch("src.db_backup.DB_PATH", db), \
              patch("src.db_backup.shutil.copy2") as mock_copy2, \
              patch("src.db_backup.shutil.copyfileobj"):
-             
+
             def fake_copy2(src, dst):
                 with open(dst, 'wb') as f:
                     f.write(b"dummy")
             mock_copy2.side_effect = fake_copy2
-             
+
             backup_database()
-            
+
             # Всього має залишитися 7 файлів
             remaining_backups = list(backup_dir.glob("dp_shw_*.duckdb.gz"))
             assert len(remaining_backups) == 7
 
     @patch("src.db_backup.shutil.copy2")
-    @patch("src.db_backup.DB_PATH")
-    def test_backup_database_cleanup_on_error(self, mock_db_path, mock_copy2, tmp_path):
+    def test_backup_database_cleanup_on_error(self, mock_copy2, tmp_path):
         """Антикрихкість: видалення тимчасового файлу при помилці архівації."""
-        mock_db_path.exists.return_value = True
-        
+        db = tmp_path / "data" / "dp_shw.duckdb"
+        db.parent.mkdir(parents=True, exist_ok=True)
+        db.write_bytes(b"dummy")
+
         # Викликаємо помилку при копіюванні
         mock_copy2.side_effect = Exception("Disk full")
-        
+
         backup_dir = tmp_path / "data" / "backups"
-        
-        with patch("src.db_backup.PROJECT_ROOT", tmp_path):
+
+        with patch("src.db_backup.DB_PATH", db):
             backup_database()
-            
+
             # Перевіряємо, що тимчасовий файл (temp_*) був видалений/не існує
             temp_files = list(backup_dir.glob("temp_*.duckdb"))
             assert len(temp_files) == 0

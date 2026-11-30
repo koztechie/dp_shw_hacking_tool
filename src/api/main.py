@@ -213,6 +213,39 @@ async def dashboard(request: Request):
     )
 
 
+@app.get("/api/csrf-token")
+async def get_csrf_token():
+    """Віддає CSRF-токен для браузера (етап 7 PLAN_64).
+
+    Токен = HMAC(CSRF_SECRET, "local:<година>") — той самий, який перевіряє
+    `csrf_protection_middleware`. Сам секрет НЕ віддається: він лише підписує
+    повідомлення, тож витік токена не дає змоги підробити майбутні токени
+    після зміни години. Часове вікно 1 год → «старіння» без сесій.
+
+    Раніше цей маршрут падав з `Unhandled Exception 'NoneType' object is not
+    callable` (логи 29.07): він імпортував `_generate_csrf_token` з модуля,
+    де тієї функції не було (розсинхрон гілок). Тепер функція визначена на
+    рівні модуля `src/api/middleware`, а маршрут має тест
+    `tests/integration/test_csrf_protection.py::test_csrf_token_endpoint`.
+    """
+    from config.settings import SETTINGS
+    from src.api.middleware import _generate_csrf_token
+
+    secret = SETTINGS.csrf_secret or os.getenv("CSRF_SECRET")
+    if not secret or secret == "your_random_secret_min_32_chars":
+        env = os.getenv("ENV", "production").lower()
+        if env in ("testing", "test", "ci"):
+            secret = "ci-test-csrf-secret-not-for-prod-use"
+        else:
+            return JSONResponse(
+                {"status": "error", "error": "Server misconfiguration: CSRF_SECRET not set."},
+                status_code=503,
+            )
+
+    token = _generate_csrf_token(secret)
+    return {"csrf_token": token, "header": "X-CSRF-Token", "ttl_seconds": 3600}
+
+
 @app.post("/onboarding/complete")
 @limiter.limit("10/minute")
 async def complete_onboarding(request: Request):

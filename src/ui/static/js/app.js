@@ -6,6 +6,72 @@
  * Це запобігає помилкам Null Reference Error під час пошуку DOM-елементів на інших сторінках.
  */
 
+/**
+ * ─── CSRF: автоматичний підпис мутативних запитів (етап 7 PLAN_64) ───
+ *
+ * Обгортає window.fetch, тому кожен POST/PUT/DELETE/PATCH отримує
+ * X-CSRF-Token БЕЗ змін у шаблонах — новий виклик у майбутньому не зможе
+ * «забути» про токен (це і є гард: немає місця, де можна помилитись).
+ *
+ * Токен = HMAC(CSRF_SECRET, "local:<година>"), TTL 1 год; при 403 — один
+ * повтор зі свіжим токеном (межа години). GET/HEAD і сам ендпоінт токена
+ * не чіпаємо, щоб уникнути рекурсії.
+ */
+(() => {
+    const MUTATING = new Set(["POST", "PUT", "DELETE", "PATCH"]);
+    const TOKEN_URL = "/api/csrf-token";
+    let cachedToken = null;
+    let pendingToken = null;
+
+    function getToken(force = false) {
+        if (!force && cachedToken) return Promise.resolve(cachedToken);
+        if (!force && pendingToken) return pendingToken;
+        pendingToken = fetch(TOKEN_URL, { headers: { Accept: "application/json" } })
+            .then((r) => (r.ok ? r.json() : {}))
+            .then((data) => {
+                cachedToken = data.csrf_token || null;
+                return cachedToken;
+            })
+            .catch(() => null)
+            .finally(() => {
+                pendingToken = null;
+            });
+        return pendingToken;
+    }
+
+    const originalFetch = window.fetch.bind(window);
+
+    window.fetch = async function csrfAwareFetch(input, init = {}) {
+        const url = typeof input === "string" ? input : (input && input.url) || "";
+        const method = (
+            (init && init.method) || (input && input.method) || "GET"
+        ).toUpperCase();
+
+        if (!MUTATING.has(method) || url.startsWith(TOKEN_URL)) {
+            return originalFetch(input, init);
+        }
+
+        const headers = new Headers(
+            (init && init.headers) || (input && input.headers) || {}
+        );
+        const token = await getToken();
+        if (token) headers.set("X-CSRF-Token", token);
+
+        const options = { ...init, headers };
+        const response = await originalFetch(input, options);
+
+        // Вікно токена могло змінитись між отриманням і запитом → один повтор
+        if (response.status === 403 && token) {
+            const fresh = await getToken(true);
+            if (fresh && fresh !== token) {
+                headers.set("X-CSRF-Token", fresh);
+                return originalFetch(input, { ...init, headers });
+            }
+        }
+        return response;
+    };
+})();
+
 document.addEventListener("DOMContentLoaded", () => {
     console.log("⚡ DP_SHW Global JS успішно завантажено.");
     
