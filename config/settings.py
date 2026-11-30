@@ -7,7 +7,8 @@ from src.utils import SecretManager
 secret_manager = SecretManager()
 
 class Settings(BaseSettings):
-    gemini_api_key: str = Field(default="", env="GEMINI_API_KEY")
+    # GEMINI_API_KEY прибрано (етап 6 PLAN_64): ключа ніде не існувало він не
+    # потрібен, а «fallback мімо → gemini» лише ховав порожній ключ.
     mimo_api_key: str = Field(default="", env="MIMO_API_KEY")
     mimo_base_url: str = Field(default="https://api.xiaomimimo.com/v1", env="MIMO_BASE_URL")
     mimo_rpm_limit: int = Field(default=100, env="MIMO_RPM_LIMIT")
@@ -62,8 +63,8 @@ SETTINGS = Settings()
 enc_mimo = os.getenv("MIMO_API_KEY_ENCRYPTED")
 if enc_mimo:
     SETTINGS.mimo_api_key = secret_manager.decrypt(enc_mimo.encode())
-elif not SETTINGS.mimo_api_key:
-    SETTINGS.mimo_api_key = SETTINGS.gemini_api_key
+# Більше немає неявного fallback: порожній MIMO_API_KEY = рівень прямого API
+# вимкнено (каскад чесно переходить далі), а не «тихо використовує чужий ключ».
 
 enc_openrouter = os.getenv("OPENROUTER_API_KEY_ENCRYPTED")
 if enc_openrouter:

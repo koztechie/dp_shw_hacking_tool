@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 User=koztechie
 Group=koztechie
-WorkingDirectory=/home/koztechie/dev/dp_shw_hacking_tool
+WorkingDirectory=/home/koztechie/projects/dp-shw-hacking-tool
 
 # АНТИКРИХКІСТЬ: Автоматичний перезапуск при будь-якому падінні
 Restart=always
@@ -21,7 +21,9 @@ MemoryMax=4G
 OOMScoreAdjust=500
 CPUQuota=150%
 
-ExecStart=/home/koztechie/dev/dp_shw_hacking_tool/venv/bin/python src/api/main.py
+# Єдиний шлях запуску — start.sh (етап 6 PLAN_64): сервіс не дублює
+# логіку перевірки venv/.env/ініціалізації БД, а лише викликає її.
+ExecStart=/bin/bash /home/koztechie/projects/dp-shw-hacking-tool/start.sh
 
 [Install]
 WantedBy=multi-user.target

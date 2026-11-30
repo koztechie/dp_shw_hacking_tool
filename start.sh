@@ -76,17 +76,25 @@ else
     echo "✅ venv готовий — перевірка пройшла (перевстановлення не потрібне)"
 fi
 
-# ── Перевірка .env ────────────────────────────────────────────
+# ── Перевірка .env (одне джерело правди: .env.example) ─────────
 if [ ! -f ".env" ]; then
-    echo "⚠️  Файл .env відсутній! Створюю .env.example..."
-    cat > .env.example << 'ENVEOF'
-MIMO_API_KEY=your_mimo_api_key_here
-SENTRY_DSN=
-CSRF_SECRET=generate-a-random-64-char-string
-MODEL_SIGN_KEY=generate-a-random-64-char-string
-API_SECRET_KEY=generate-a-random-64-char-string
-ENVEOF
-    echo "   Скопіюйте .env.example → .env і заповніть ключі."
+    echo "⚠️  Файл .env відсутній."
+    if [ -f ".env.example" ]; then
+        cp .env.example .env
+        if command -v openssl &>/dev/null; then
+            for key in MODEL_SIGN_KEY CSRF_SECRET API_SECRET_KEY; do
+                sed -i "s|^${key}=.*|${key}=$(openssl rand -hex 32)|" .env
+            done
+            echo "✅ Створено .env з .env.example, секрети згенеровано випадково."
+        else
+            echo "✅ Створено .env з .env.example."
+            echo "   ⚠️  openssl не знайдено: заповніть MODEL_SIGN_KEY, CSRF_SECRET,"
+            echo "      API_SECRET_KEY вручну (≥32 символів), інакше старт зупиниться."
+        fi
+        echo "   За потреби додайте MIMO_API_KEY (рівень 2 каскаду ШІ)."
+    else
+        echo "   Немає ні .env, ні .env.example — створіть .env вручну."
+    fi
 fi
 
 # ── Ініціалізація БД ──────────────────────────────────────────

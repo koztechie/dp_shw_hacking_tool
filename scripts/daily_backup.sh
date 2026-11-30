@@ -3,10 +3,11 @@
 
 set -euo pipefail
 
-cd /home/koztechie/dev/dp_shw_hacking_tool
+cd "$(dirname "$0")"
 
-# Логування в окремий файл
-exec >> /home/koztechie/dev/dp_shw_hacking_tool/logs/backup.log 2>&1
+# Логування в окремий файл (шлях відносний після cd — не хардкод)
+exec >> logs/backup.log 2>&1
+mkdir -p logs
 
 echo "=== [$(date)] Початок щоденного backup ==="
 
