@@ -30,25 +30,50 @@ if ! command -v python3 &>/dev/null; then
     exit 1
 fi
 
-# ── Антикриткість: venv ───────────────────────────────────────
-if [ ! -f "venv/bin/python" ]; then
-    echo "🔧 Створення віртуального середовища..."
-    python3 -m venv venv
-    echo "📦 Встановлення залежностей..."
-    ./venv/bin/pip install --upgrade pip
-fi
+# ── Антикрихкість: venv (етап 4 PLAN_64) ────────────────────
+# Залежності встановлюються ЛИШЕ якщо середовища немає або воно пошкоджене.
+# Джерело правди — requirements.lock.txt (відтворюваний набір, див. його шапку).
+REQUIREMENTS_LOCK="requirements.lock.txt"
+REQUIREMENTS_RAW="requirements.txt"
 
-if [ ! -f "requirements.txt" ]; then
-    echo "❌ requirements.txt не знайдено у $(pwd)"
+if [ ! -f "$REQUIREMENTS_LOCK" ] && [ ! -f "$REQUIREMENTS_RAW" ]; then
+    echo "❌ Ні $REQUIREMENTS_LOCK, ні $REQUIREMENTS_RAW не знайдено у $(pwd)"
     exit 1
 fi
 
-./venv/bin/pip install -q -r requirements.txt
+venv_ok() {
+    [ -x "venv/bin/python" ] && ./venv/bin/python -c "import fastapi" 2>/dev/null
+}
 
-# Перевірка цілісності venv
-if ! ./venv/bin/python -c "import fastapi" 2>/dev/null; then
-    echo "⚠️  Залежності пошкоджено. Перевстановлення..."
-    ./venv/bin/pip install -q -r requirements.txt
+if ! venv_ok; then
+    if [ ! -x "venv/bin/python" ]; then
+        echo "🔧 Створення віртуального середовища (Python 3.12)..."
+        if command -v uv &>/dev/null; then
+            uv venv --python 3.12 venv
+        else
+            python3 -m venv venv
+        fi
+    fi
+
+    echo "📦 Встановлення залежностей (лише при потребі)..."
+    if [ -f "$REQUIREMENTS_LOCK" ] && command -v uv &>/dev/null; then
+        uv pip install --python venv/bin/python -r "$REQUIREMENTS_LOCK"
+    elif [ -x "venv/bin/pip" ] && [ -f "$REQUIREMENTS_RAW" ]; then
+        ./venv/bin/pip install -q -r "$REQUIREMENTS_RAW"
+    else
+        echo "❌ Немає чим встановлювати залежності (потрібен uv або pip у venv)."
+        echo "   Підказка: pipx install uv"
+        exit 1
+    fi
+
+    if ! venv_ok; then
+        echo "❌ Залежності не встановилися. Спробуйте вручну:"
+        echo "   uv pip install --python venv/bin/python -r $REQUIREMENTS_LOCK"
+        exit 1
+    fi
+    echo "✅ Залежності встановлено."
+else
+    echo "✅ venv готовий — перевірка пройшла (перевстановлення не потрібне)"
 fi
 
 # ── Перевірка .env ────────────────────────────────────────────
@@ -78,8 +103,11 @@ exec ./venv/bin/python -m uvicorn src.api.main:app \
     --host 127.0.0.1 \
     --port 8000 \
     --workers 1 \
-    --limit-request-line 8190 \
-    --limit-request-field_size 8190 \
     --limit-max-requests 1000 \
+    --limit-max-requests-jitter 50 \
+    --h11-max-incomplete-event-size 8190 \
     --timeout-keep-alive 5 \
     --log-level info
+# Етап 4 PLAN_64: --limit-request-line і --limit-request-field_size не існують
+# в uvicorn 0.49+ — скрипт падав одразу після запуску з "No such option".
+# Захист від завеликих заголовків дає --h11-max-incomplete-event-size 8190.

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dp-shw-hacking-tool"
 version = "1.0.0"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.12,<3.13"  # перевірено на 3.12.16 (venv) і 3.12 (CI)
 
 [tool.setuptools.packages.find]
 where = ["."]

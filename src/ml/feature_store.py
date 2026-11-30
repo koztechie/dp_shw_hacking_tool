@@ -7,6 +7,7 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
 from config.settings import DB_PATH
+from config.features import DB_FEATURE_COLUMNS, PROJECT_FEATURE_COLUMNS, FEATURE_TARGET
 from src.logger import logger
 try:
     import sentry_sdk
@@ -52,14 +53,16 @@ class LightweightFeatureStore:
         """Отримує фічі для навчання та автоматично перевіряє їх на деградацію."""
         try:
             con = duckdb.connect(self.db_path, read_only=True)
-            query = """
+            # Список онак — з єдиного джерела правди config/features.py,
+            # щоб навчання і зчитування ніколи не розійшлися (етап 4 PLAN_64)
+            feature_cols = ", ".join(
+                [f"f.{c}" for c in DB_FEATURE_COLUMNS]
+                + [f"p.{c}" for c in PROJECT_FEATURE_COLUMNS]
+            )
+            query = f"""
                 SELECT
-                    f.uses_sponsor_tech, f.tech_count, f.has_social_angle,
-                    f.description_length, f.has_github, f.readme_length,
-                    f.commit_count_48h, f.novelty_score, f.sponsor_challenge_match,
-                    f.has_video_demo, f.competition_density, f.prize_numeric,
-                    f.semantic_pca_1, f.semantic_pca_2, f.semantic_pca_3, f.github_stars,
-                    p.likes, p.team_size, p.is_winner, p.scraped_at
+                    {feature_cols},
+                    p.{FEATURE_TARGET}, p.scraped_at
                 FROM features f
                 JOIN projects p ON f.project_id = p.id
                 WHERE p.description IS NOT NULL AND length(p.description) > 10
