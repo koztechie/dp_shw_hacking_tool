@@ -12,6 +12,7 @@ debug_*.py
 
 # Test/analysis artifacts (крок 4 етапу 2 PLAN_64)
 htmlcov/
+.coverage
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
