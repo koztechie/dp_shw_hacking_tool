@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 
 from src.logger import logger
 from src.scraper.http_client import safe_get
-from src.scraper.prize_parser import parse_prize
+from src.scraper.prize_parser import find_prize_text, parse_prize
 
 def scrape_hackathon_detail(url: str) -> dict:
     """Парсить деталі хакатону для фонової бази даних."""
@@ -24,8 +24,10 @@ def scrape_hackathon_detail(url: str) -> dict:
 
         # 1. Призовий фонд: raw-текст + число/валюта (етап 19 PLAN_64).
         # Невідомо -> NULL, а НЕ 'Unknown' (правило «невідомо ≠ нуль»).
-        prize_el = soup.select_one(".prize-amount")
-        prize = prize_el.get_text(strip=True) if prize_el else None
+        # Ланцюжок фолбеків спільний з analyzer/hackathon_parser — див.
+        # prize_parser.find_prize_text (етап 22: `.prize-amount` мертвий
+        # на живому Devpost, виміряно на golden-фікстурах).
+        prize = find_prize_text(soup)
         parsed_prize = parse_prize(prize)
 
         # 2. Теми
@@ -56,7 +58,15 @@ def scrape_hackathon_detail(url: str) -> dict:
 
         # 5. Кількість учасників: 0 більше НЕ означає «немає даних»
         # (0 = реальне «нема учасників», а це хибна ознака) — відсутність -> NULL.
-        participants_el = soup.select_one(".participants-count")
+        #
+        # `.participants-count` теж НЕ МАТЧИТЬ на живому Devpost (етап 22,
+        # виміряно на фікстурах: 0 із 3). Реальна розмітка — лінк у навігації
+        # «Participants (46642)». Цифри видобуваються тим самим `re.sub`,
+        # тому старий і новий формат дають однаковий результат.
+        participants_el = (
+            soup.select_one(".participants-count")
+            or soup.select_one("a[href$='/participants']")
+        )
         participants = None
         if participants_el:
             clean_digits = re.sub(r"\D", "", participants_el.get_text(strip=True))

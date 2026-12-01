@@ -8,32 +8,25 @@ from bs4 import BeautifulSoup
 
 from src.logger import logger
 from src.scraper.http_client import safe_get
-from src.scraper.prize_parser import parse_prize
+from src.scraper.prize_parser import find_prize_text, parse_prize
 
 def _extract_data_from_soup(soup: BeautifulSoup, url: str) -> dict:
     """Базова функція вилучення даних з DOM-дерева."""
     
-    # 1. Назва хакатону
-    title_el = soup.select_one("h1")
-    title = title_el.get_text(strip=True) if title_el else "Unknown"
+    # 1. Назва хакатону.
+    # На живому Devpost першим `h1` часто є БАНЕР (`<h1 class="header-image">`
+    # лише з картинкою) → його текст порожній і назва ставала б `""`
+    # (виміряно на golden-фікстурі `hackathon_detail_rich.html`, етап 22).
+    # Тому беремо перший непорожній `h1`; якщо такого немає — `Unknown`.
+    title = next(
+        (h.get_text(strip=True) for h in soup.select("h1") if h.get_text(strip=True)),
+        "Unknown",
+    )
 
-    # 2. Призовий фонд (Багатошаровий фолбек з Етапу 11).
-    # Невідомо -> NULL, а НЕ 'Unknown' (етап 19 PLAN_64: «невідомо ≠ нуль»).
-    prize = None
-    prize_el = soup.select_one(".prize-amount")
-    if prize_el:
-        prize = prize_el.get_text(strip=True)
-    else:
-        prize_link = soup.select_one("a.prizes-link")
-        if prize_link:
-            raw_text = prize_link.get_text(separator=" ", strip=True)
-            match = re.search(r"\$[0-9,]+", raw_text)
-            prize = match.group(0) if match else raw_text
-        else:
-            currency_val = soup.select_one("[data-currency-value]")
-            if currency_val:
-                prize = f"${currency_val.get_text(strip=True)}"
-
+    # 2. Призовий фонд (спільний ланцюжок фолбеків зі scraper-парсером —
+    # див. prize_parser.find_prize_text). Невідомо -> NULL, а НЕ 'Unknown'
+    # (етап 19 PLAN_64: «невідомо ≠ нуль»).
+    prize = find_prize_text(soup)
     parsed_prize = parse_prize(prize)
 
     # 3. Теми
@@ -62,7 +55,9 @@ def _extract_data_from_soup(soup: BeautifulSoup, url: str) -> dict:
     criteria_el = soup.select_one("#judging-criteria")
     criteria = criteria_el.get_text(separator=" ", strip=True) if criteria_el else ""
 
-    about_el = soup.select_one("#about")
+    # `#about` НЕ МАТЧИТЬ на живому Devpost (етап 22, виміряно на фікстурах:
+    # 0 із 3). Реальний id — `#challenge-description`. Старий лишається першим.
+    about_el = soup.select_one("#about") or soup.select_one("#challenge-description")
     about = about_el.get_text(separator=" ", strip=True) if about_el else ""
 
     prizes_el = soup.select_one("#prizes")

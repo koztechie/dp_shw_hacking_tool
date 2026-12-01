@@ -95,8 +95,15 @@ def fetch_hackathon_projects(hackathon_subdomain: str) -> list[dict]:
                 if project_url:
                     project_url = project_url if project_url.startswith("http") else "https://devpost.com" + project_url
                 
-                # Визначення переможця
-                winner_badge = card.select_one(".winner-badge")
+                # Визначення переможця.
+                # `.winner-badge` НЕ МАТЧИТЬ на живому Devpost (етап 22, виміряно
+                # на фікстурах: 0 із 3 галерей). Реальна розмітка —
+                # `<aside class="entry-badge"><img class="winner" .../> Winner`
+                # (класи `entry-badge` і `winner` на РІЗНИХ елементах, тому
+                # складний селектор `.entry-badge.winner` тут теж не спрацює би).
+                # Старий селектор лишається першим — поведінка на старій
+                # розмітці не змінюється.
+                winner_badge = card.select_one(".winner-badge") or card.select_one(".entry-badge")
                 is_winner = winner_badge is not None
 
                 projects.append({
