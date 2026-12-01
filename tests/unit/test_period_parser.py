@@ -1,0 +1,77 @@
+"""Тести парсера періоду подачі (етап 12 PLAN_64, факт F6).
+
+До виправлення `orchestrator` різав рядок `[:10]`/`[-10:]`, і в базу
+потрапляло `start_date='Apr 05 - 0'`, `end_date='- 06, 2024'` — перевірено
+на реальних 87 рядках. Тут фіксуємо правильну поведінку: ISO або чесний None.
+"""
+import pytest
+
+from src.scraper.period_parser import parse_submission_period
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        # Реальні значення з data/dp_shw.duckdb (до виправлення вони були зламані)
+        ("Apr 05 - Jun 06, 2024", ("2024-04-05", "2024-06-06")),
+        ("Jul 13 - Aug 21, 2026", ("2026-07-13", "2026-08-21")),
+        ("May 27 - May 29, 2026", ("2026-05-27", "2026-05-29")),
+        ("Apr 15 - Jul 15, 2026", ("2026-04-15", "2026-07-15")),
+        ("Jun 09 - Jul 05, 2026", ("2026-06-09", "2026-07-05")),
+        # Перехід року
+        ("Dec 20 - Jan 05, 2025", ("2024-12-20", "2025-01-05")),
+        # ISO-діапазон (така фікстура в tests/unit/test_scraper.py)
+        ("2026-07-10 to 2026-07-11", ("2026-07-10", "2026-07-11")),
+        ("2026-07-10 – 2026-07-11", ("2026-07-10", "2026-07-11")),
+        # Одна дата
+        ("Jan 15, 2024", ("2024-01-15", "2024-01-15")),
+        ("2026-07-10", ("2026-07-10", "2026-07-10")),
+    ],
+)
+def test_parses_known_formats(raw, expected):
+    assert parse_submission_period(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",                       # порожній рядок
+        None,                     # відсутнє поле
+        "Apr 05 - 0",             # САМЕ той формат, що був у базі (зріз [:10])
+        "- 06, 2024",             # друга половина зламаного зрізу
+        "Ongoing",                # Devpost віддає так для активних
+        "TBD",
+        "not a date at all",
+        "Apr 31 - May 01, 2026",  # 31 квітня не існує
+        "13 month - 14 month, 2026",
+    ],
+)
+def test_unknown_or_broken_input_returns_honest_null(raw):
+    """Жодних частин вихідного рядка: тільки ISO або None."""
+    start, end = parse_submission_period(raw)
+    assert start is None and end is None, f"очікував (None, None), отримано {(start, end)}"
+    if start is not None:
+        assert len(start) == 10 and start[4] == "-" and start[7] == "-"
+
+
+def test_never_returns_sliced_junk():
+    """Головний інваріант етапу: результат ніколи не містить ' - ' або хвоста рядка."""
+    for raw in ("Apr 05 - Jun 06, 2024", "Apr 05 - 0", "- 06, 2024", "Jul 13 - Aug 21, 2026"):
+        start, end = parse_submission_period(raw)
+        for value in (start, end):
+            if value is not None:
+                assert " - " not in value
+                assert not value.startswith("- ")
+                assert len(value) == 10
+
+
+def test_start_not_after_end_for_normal_range():
+    start, end = parse_submission_period("Apr 05 - Jun 06, 2024")
+    assert start <= end
+
+
+def test_whitespace_is_normalised():
+    assert parse_submission_period("  Apr   05  -  Jun  06,  2024  ") == (
+        "2024-04-05",
+        "2024-06-06",
+    )

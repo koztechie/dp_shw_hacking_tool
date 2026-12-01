@@ -1,10 +1,10 @@
 # TESTS_STATUS — звіт стану тестів
 
-**Дата:** 2026-11-30 · **Оновлено:** 2026-12-01 (після етапів 10–11 `PLAN_64.md`) · **Коміт:** `a839a88`+ (див. `git log`)
+**Дата:** 2026-11-30 · **Оновлено:** 2026-12-01 (після етапів 10–12 `PLAN_64.md`) · **Коміт:** див. `git log`
 Середовище: Python 3.12.16, `requirements.lock.txt` (106 пакетів).
-Це виміряна база для наступних етапів (12–16): без неї «покращення» неможливо довести.
+Це виміряна база для наступних етапів (13–16): без неї «покращення» неможливо довести.
 
-> **Оновлення 2026-12-01:** 245 → **272 тестів** (етап 11: +23 URL-SSRF, +4 бекап, −3 порожні файли); покриття 67.58% → **67.90%**; прибрано постійні `-x/--maxfail`; тести більше не пишуть у `data/` (етап 10).
+> **Оновлення 2026-12-01 (етап 12):** 272 → **347 тестів** (+22 парсер дат, +13 парсер хакатонів, +11 scorer, +8 pipeline, +18 routes_ml, +3 feature_store); покриття 67.90% → **75.90%**, гейт `--cov-fail-under` 65 → **74** (правило: рухається лише вгору). Чотири критичні модулі: `hackathon_parser` 13.1→**95.2%**, `scorer` 17.8→**91.1%**, `routes_ml` 35.8→**75.5%**, `pipeline` 21.5→**96.2%**.
 
 ---
 
@@ -12,19 +12,20 @@
 
 | # | Команда | Результат | Час |
 |---|---|---|---|
-| ① | `venv/bin/python -m pytest -q -o addopts="" -p no:cacheprovider --timeout=120` (без `-x`, без покриття) | **272 зібрано · 272 пройшло · 0 впало** | ~51 c |
-| ② | `venv/bin/python -m pytest -p no:cacheprovider` (штатні `addopts`: `--cov=src`, `--cov-fail-under=65`, `timeout=60`) | **272 passed**, покриття **67.90%** (гейт 65% пройдено), exit **0** | 81 c |
+| ① | `venv/bin/python -m pytest -q -o addopts="" -p no:cacheprovider --timeout=120` (без `-x`, без покриття) | **347 зібрано · 347 пройшло · 0 впало** | ~55 c |
+| ② | `venv/bin/python -m pytest -p no:cacheprovider` (штатні `addopts`: `--cov=src`, `--cov-fail-under=74`, `timeout=60`) | **347 passed**, покриття **75.90%** (гейт 74 пройдено), exit **0** | ~95 c |
 
 **Падіння в поточному прогоні: 0** (доказ — обидві команди вище, exit-коди 0).
+**Додатково:** два послідовні повні прогони зі скроном `find data -type f` → **0 змін** у `data/` (етапи 10–12).
 
-## 2. Склад набору (272)
+## 2. Склад набору (347)
 
 | Каталог | Тестів | Найбільші файли |
 |---|---|---|
-| `tests/unit/` | 216 | `test_coverage_boost.py` 30, **`test_url_validation.py` 23** (етап 11), `test_scraper.py` 19 |
-| `tests/integration/` | 55 | `test_csrf_protection.py` 29, `test_api_endpoints.py` 18, **`test_backup_restore.py` 4** (етап 11), `test_chaos.py` 4 |
+| `tests/unit/` | 273 | `test_coverage_boost.py` 30, `test_url_validation.py` 23, **`test_period_parser.py` 22** (етап 12), `test_scraper.py` 19, `test_hackathon_parser.py` 13, `test_scorer.py` 11 |
+| `tests/integration/` | 73 | `test_csrf_protection.py` 29, `test_api_endpoints.py` 18, **`test_routes_ml_pages.py` 18** (етап 12), `test_backup_restore.py` 4, `test_chaos.py` 4 |
 | `tests/e2e/` | 1 | `test_full_workflow.py` (розширення — етап 49) |
-| `tests/performance/` | 0 | файлів тестів немає (порожній `test_load_limits.py` видалено) |
+| `tests/performance/` | 0 | файлів тестів немає |
 
 ## 3. Відомі падіння (з конкретними nodeid)
 

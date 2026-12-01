@@ -12,6 +12,7 @@ from src.scraper.hackathon_detail_scraper import scrape_hackathon_detail
 from src.scraper.projects_scraper import fetch_hackathon_projects, extract_subdomain
 from src.scraper.project_detail_scraper import scrape_project_detail
 from src.scraper.github_scraper import get_github_metrics
+from src.scraper.period_parser import parse_submission_period
 from src.db import get_connection, init_db
 
 STOP_WORDS = ["student", "university", "high school", "internal", "closed"]
@@ -91,6 +92,10 @@ def run_full_ingestion(max_pages: int = 50):
             projects = fetch_hackathon_projects(subdomain)
             logger.info(f"Знайдено проектів для обробки: {len(projects)}")
             # --- СТРИМІНГОВИЙ ЗАПИС ТА ПАРАЛЕЛЬНА ОБРОБКА БАТЧАМИ ---
+            # Дати парсимо по-людськи (етап 12 PLAN_64): раніше тут був зріз
+            # рядка [:10]/[-10:] і в базу потрапляло сміття 'Apr 05 - 0' (F6),
+            # що отруювало ознаку days_before_deadline.
+            start_date, end_date = parse_submission_period(h.get("submission_period_dates"))
             con = get_connection()
             try:
                 con.execute("BEGIN")
@@ -102,8 +107,7 @@ def run_full_ingestion(max_pages: int = 50):
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, current_timestamp)
                 """, [
                     h_id, h_url, h_title, h.get("organization_name"),
-                    h.get("submission_period_dates", "")[:10] or None,
-                    h.get("submission_period_dates", "")[-10:] or None,
+                    start_date, end_date,
                     detail.get("prize_total"), detail.get("participant_count", 0),
                     json.dumps(detail.get("themes", [])), json.dumps(sponsors),
                     detail.get("judging_criteria", "")

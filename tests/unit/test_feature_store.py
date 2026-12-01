@@ -60,7 +60,60 @@ class TestFeatureStore:
         
         fs = LightweightFeatureStore()
         result_df = fs.get_training_data()
-        
+
         assert len(result_df) == 10
         assert mock_sentry.capture_message.call_count == 3
         mock_con.close.assert_called_once()
+
+
+class TestFeatureSelectionSSSOT:
+    """Етап 12 PLAN_64: набір ознак має бути ОДНИМ у config.features і в SQL.
+
+    Захист від «попливших» ознак: якщо хтось додасть/прибере колонку в одному
+    місці і забуде інше, навчання і інференс розійдуться — а це тиха втрата
+    точності, яку жоден тест продуктивності не покаже.
+    """
+
+    @patch("src.ml.feature_store.duckdb.connect")
+    def test_training_query_uses_sssot_columns_in_order(self, mock_connect):
+        mock_con = MagicMock()
+        mock_con.execute.return_value.fetch_arrow_table.return_value.to_pandas.return_value = (
+            pd.DataFrame()
+        )
+        mock_connect.return_value = mock_con
+
+        with patch.object(LightweightFeatureStore, "_monitor_data_quality"):
+            LightweightFeatureStore().get_training_data()
+
+        sql = mock_con.execute.call_args[0][0]
+        from config.features import DB_FEATURE_COLUMNS, PROJECT_FEATURE_COLUMNS
+
+        expected = ", ".join(
+            [f"f.{c}" for c in DB_FEATURE_COLUMNS] + [f"p.{c}" for c in PROJECT_FEATURE_COLUMNS]
+        )
+        assert expected in sql, "SELECT не збігається з config/features.py"
+        assert "p.is_winner" in sql and "p.scraped_at" in sql
+        # Цільова змінна не має потрапити в набір ознак
+        assert "f.is_winner" not in sql
+
+    def test_config_feature_sets_are_consistent(self):
+        from config.features import (
+            DB_FEATURE_COLUMNS,
+            FEATURE_TARGET,
+            ML_FEATURES,
+            PROJECT_FEATURE_COLUMNS,
+        )
+
+        assert list(ML_FEATURES) == list(DB_FEATURE_COLUMNS) + list(PROJECT_FEATURE_COLUMNS)
+        assert FEATURE_TARGET not in ML_FEATURES
+        # Типи мають бути простими (bool/int/float), бо з ними працює sklearn
+        assert all(t in (bool, int, float) for t in ML_FEATURES.values())
+        # Ключові ознаки точності присутні
+        for critical in ("novelty_score", "semantic_pca_1", "competition_density", "prize_numeric"):
+            assert critical in ML_FEATURES
+
+    def test_validate_columns_reports_missing(self):
+        from config.features import ML_FEATURES, validate_columns
+
+        assert validate_columns(list(ML_FEATURES)) == []
+        assert validate_columns(["nope_1", "nope_2"]) == ["nope_1", "nope_2"]

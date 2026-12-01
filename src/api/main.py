@@ -258,12 +258,14 @@ async def complete_onboarding(request: Request):
 @app.post("/cache/clear")
 async def clear_cache():
     try:
-        from src.analyzer.cache import CACHE_DIR
+        from config.settings import SETTINGS
 
-        # import shutil
-        if CACHE_DIR.exists():
-            for filename in os.listdir(CACHE_DIR):
-                file_path = os.path.join(CACHE_DIR, filename)
+        # Шлях — з SETTINGS (етап 12 PLAN_64): у тестах він перенаправляється,
+        # інакше цей ендпоінт видаляв би виробничий кеш під час прогонів.
+        cache_dir = str(SETTINGS.cache_dir)
+        if os.path.isdir(cache_dir):
+            for filename in os.listdir(cache_dir):
+                file_path = os.path.join(cache_dir, filename)
                 try:
                     if os.path.isfile(file_path) or os.path.islink(file_path):
                         os.unlink(file_path)
