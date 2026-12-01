@@ -7,6 +7,7 @@ import time
 
 from src.logger import logger
 from src.scraper.project_detail_scraper import scrape_project_detail
+from src.analyzer.award_classifier import classify_award, audit_awards
 from src.db import get_connection
 
 def run_backfill():
@@ -30,12 +31,14 @@ def run_backfill():
                 prize_track = pdetail.get("prize_track")
                 is_winner = prize_track is not None
                 
-                # Оновлюємо ТІЛЬКИ статус переможця та номінацію (не чіпаючи вже зібрані теги)
+                # Оновлюємо ТІЛЬКИ статус переможця та номінацію (не чіпаючи вже зібрані теги).
+                # `award_type` перераховується разом з ними (етап 20 PLAN_64): інакше
+                # після ретро-скрапінгу мітка застаріє — а саме це ловить аудит нижче.
                 con.execute("""
                     UPDATE projects 
-                    SET is_winner = ?, prize_track = ?
+                    SET is_winner = ?, prize_track = ?, award_type = ?
                     WHERE id = ?
-                """, [is_winner, prize_track, p_id])
+                """, [is_winner, prize_track, classify_award(prize_track, is_winner), p_id])
                 
                 # Проміжне збереження для надійності
                 if idx % 25 == 0:
@@ -46,6 +49,23 @@ def run_backfill():
                 
         con.commit()
         logger.info("🎉 Збагачення переможців успішно завершено!")
+
+        # ГАРД ЕТАПУ 20: аудит міток після кожного ретро-скрапінгу.
+        # Шум у цільовій змінній — найтихіший вбивця точності, тому
+        # непокрита або застаріла мітка не має залишитися непоміченою.
+        audit = audit_awards(con)
+        if audit["ok"]:
+            logger.info(
+                f"🏷️ Аудит міток OK: {audit['total']} рядків, "
+                f"{audit['positive']} реальних перемог "
+                f"(grand+track), 0 NULL/невідомих/дрейфу."
+            )
+        else:
+            logger.warning(
+                f"⚠️ Аудит міток НЕ пройшов: NULL={audit['nulls']}, "
+                f"невідомих значень={audit['unknown_values']}, "
+                f"дрейф={audit['drift']}, приклади дрейфу={audit['drift_samples']}"
+            )
         
     except Exception as e:
         con.rollback()

@@ -65,18 +65,23 @@ def sample_hackathon(db_connection):
 
 @pytest.fixture
 def sample_project(db_connection, sample_hackathon):
-    """Тестовий проект."""
+    """Тестовий проект.
+
+    `award_type` задано явно (етап 20): фікстури мають дотримуватися контракту
+    «100% міток мають award_type», інакше аудит на тестовій базі хибно спрацює.
+    """
     project_id = "test_project_001"
     db_connection.execute("""
-        INSERT INTO projects (id, hackathon_id, title, description, is_winner, likes)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO projects (id, hackathon_id, title, description, is_winner, likes, award_type)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
     """, [
         project_id,
         sample_hackathon,
         "Test Project",
         "This is a test project description for unit testing.",
         False,
-        42
+        42,
+        "none"
     ])
     return project_id
 
