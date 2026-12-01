@@ -91,7 +91,17 @@ def test_db(test_data_dir):
             details VARCHAR
         )
     """)
-    
+
+    # Етап 12 PLAN_64: тестова схема має містити ВСІ таблиці з продакшену.
+    # Ручні CREATE вище не створювали feedback/prompts/experiments, через що
+    # інтеграційні тести падали з "Table with name feedback does not exist".
+    # Виконуємо ті самі MIGRATIONS (CREATE ... IF NOT EXISTS — ідемпотентно),
+    # щоб джерело правди схеми було одне: src/db.py.
+    from src.db import MIGRATIONS
+
+    for migration in MIGRATIONS:
+        con.execute(migration)
+
     con.close()
     return db_path
 
@@ -259,3 +269,42 @@ def redirect_models_dir(test_data_dir):
     SETTINGS.models_dir = target
     yield
     SETTINGS.models_dir = original
+
+
+@pytest.fixture(autouse=True)
+def redirect_cache_dir(test_data_dir, monkeypatch):
+    """Етап 12 PLAN_64: кеш і лічильник запитів не пишуть у виробничий `data/cache`.
+
+    Модулі тримають шляхи в константах на рівні модуля (`CACHE_PATH`,
+    `RATE_FILE`, `TRENDS_FILE`), тому одного патчу SETTINGS недостатньо —
+    константи теж перенаправляються. Раніше прогін тестів оновлював
+    `data/cache/rate_limit.json` і `smart_hackathon_selector_cache.json`.
+    """
+    import importlib
+
+    from config.settings import SETTINGS
+
+    target = test_data_dir / "data" / "cache"
+    target.mkdir(parents=True, exist_ok=True)
+
+    original = SETTINGS.cache_dir
+    SETTINGS.cache_dir = target
+
+    cache_mod = importlib.import_module("src.analyzer.cache")
+    monkeypatch.setattr(cache_mod, "CACHE_PATH", target, raising=False)
+    monkeypatch.setattr(
+        importlib.import_module("src.analyzer.rate_limiter"),
+        "RATE_FILE",
+        target / "rate_limit.json",
+        raising=False,
+    )
+    monkeypatch.setattr(
+        importlib.import_module("src.scraper.trend_scraper"),
+        "TRENDS_FILE",
+        target / "global_trends.json",
+        raising=False,
+    )
+
+    yield
+
+    SETTINGS.cache_dir = original

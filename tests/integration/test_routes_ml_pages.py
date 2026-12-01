@@ -1,0 +1,277 @@
+"""Тести сторінок і API `routes_ml` (етап 12 PLAN_64).
+
+Покриття до етапу: 35.8% (ціль ≥60%). Тут — реальні сторінки на реальній
+тестовій БД з посіяним прогнозом: ідеї, TechSpec, історія, видалення,
+зворотний зв'язок, рекомендація хакатону, статус перенавчання.
+Важкі листи (ШІ, навчання) замокані.
+"""
+import json
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+IDEA_JSON = json.dumps(
+    {"title": "Smart Aid", "solution": "Helps clinics", "win_probability": 0.73},
+    ensure_ascii=False,
+)
+TECHSPEC_JSON = json.dumps(
+    {
+        "project_name": "Smart Aid",
+        "tagline": "Offline-first clinic assistant",
+        "killer_feature": "Works without external APIs",
+        "architecture": {
+            "frontend": "HTML/Vanilla JS",
+            "backend": "Python/FastAPI",
+            "database": "SQLite",
+            "ai_integration": "Mocked responses",
+            "deployment": "Localhost",
+        },
+        "tech_stack": {
+            "must_have": ["Python", "SQLite"],
+            "nice_to_have": ["Redis"],
+            "avoid": ["Microservices"],
+        },
+        "timeline_plan": {
+            "phase_1_setup": "Repo and schema",
+            "phase_2_core": "CRUD",
+            "phase_3_integration": "UI",
+            "phase_4_polish": "Tests",
+            "phase_5_submission": "Devpost post",
+        },
+        "ux_design": {
+            "color_palette": ["#000000", "#FFFFFF"],
+            "typography": "System UI",
+            "key_screens": ["Dashboard"],
+            "wow_moment": "It runs",
+        },
+        "demo_script": "Start with the problem.",
+        "antifragile_features": ["No external deps"],
+        "judging_alignment": {
+            "innovation": "Resilience",
+            "technical": "Clean code",
+            "impact": "Reliable",
+            "presentation": "Quality",
+        },
+        "do_not": ["Do not rely on cloud"],
+    },
+    ensure_ascii=False,
+)
+PRED_ID = "routes-ml-test-pred"
+
+
+@pytest.fixture
+def seeded_prediction(test_db):
+    """Посіяний прогноз у тестовій БД (створюється і чиститься цим же тестом)."""
+    from src.db import get_connection
+
+    con = get_connection()
+    try:
+        con.execute("DELETE FROM feedback WHERE prediction_id = ?", [PRED_ID])
+        con.execute("DELETE FROM predictions WHERE id = ?", [PRED_ID])
+        con.execute(
+            """
+            INSERT INTO predictions (
+                id, hackathon_url, generated_at,
+                idea_1_title, idea_1_description, idea_1_score,
+                idea_2_title, idea_2_description, idea_2_score,
+                idea_3_title, idea_3_description, idea_3_score,
+                selected_idea, techspec
+            ) VALUES (?, ?, current_timestamp, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                PRED_ID, "https://seeded.devpost.com",
+                "Smart Aid", IDEA_JSON, 0.73,
+                "Idea B", IDEA_JSON, 0.51,
+                "Idea C", IDEA_JSON, 0.30,
+                0, TECHSPEC_JSON,
+            ],
+        )
+        con.commit()
+    finally:
+        con.close()
+    yield PRED_ID
+    con = get_connection()
+    try:
+        con.execute("DELETE FROM feedback WHERE prediction_id = ?", [PRED_ID])
+        con.execute("DELETE FROM predictions WHERE id = ?", [PRED_ID])
+        con.commit()
+    finally:
+        con.close()
+
+
+@pytest.fixture
+def client(test_db, mock_ml_model, test_data_dir):
+    with patch("src.api.main.DB_PATH", test_db), patch(
+        "src.api.main.PROJECT_ROOT", test_data_dir
+    ):
+        from src.api.main import app, limiter
+
+        limiter.reset()
+        c = TestClient(app, client=("127.0.0.1", 8000))
+        c.headers.update({"X-API-Key": "test_api_key", "Origin": "http://127.0.0.1:8000"})
+        yield c
+        limiter.reset()
+
+
+# ── Сторінки ────────────────────────────────────────────────────────────
+
+
+def test_ideas_page_renders_seeded_ideas(client, seeded_prediction):
+    resp = client.get(f"/ideas/{seeded_prediction}")
+    assert resp.status_code == 200
+    assert "Smart Aid" in resp.text
+
+
+def test_ideas_page_unknown_id_is_404(client):
+    resp = client.get("/ideas/no-such-prediction")
+    assert resp.status_code == 404
+    assert "не знайдено" in resp.text
+
+
+def test_ideas_page_survives_broken_json(client, seeded_prediction):
+    """Зіпсований JSON в описі ідеї не валить сторінку."""
+    from src.db import get_connection
+
+    con = get_connection()
+    con.execute("UPDATE predictions SET idea_1_description = ? WHERE id = ?", ("{broken", PRED_ID))
+    con.commit()
+    con.close()
+
+    resp = client.get(f"/ideas/{seeded_prediction}")
+    assert resp.status_code == 200
+
+
+def test_techspec_page_renders(client, seeded_prediction):
+    resp = client.get(f"/techspec/{seeded_prediction}")
+    assert resp.status_code == 200
+    assert "setup" in resp.text
+
+
+def test_history_page_lists_prediction(client, seeded_prediction):
+    resp = client.get("/history")
+    assert resp.status_code == 200
+    assert "Smart Aid" in resp.text
+    assert "seeded.devpost.com" in resp.text
+
+
+def test_history_pagination_is_clamped(client, seeded_prediction):
+    """page/limit обмежуються (захист від ?limit=100000)."""
+    assert client.get("/history?page=0&limit=1").status_code == 200
+    assert client.get("/history?page=99999&limit=99999").status_code == 200
+
+
+def test_selector_page(client):
+    assert client.get("/selector").status_code == 200
+
+
+# ── Видалення ───────────────────────────────────────────────────────────
+
+
+def test_delete_single_history_item(client, seeded_prediction):
+    resp = client.delete(f"/history/{seeded_prediction}")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "success"
+
+    assert client.get(f"/ideas/{seeded_prediction}").status_code == 404
+
+
+def test_delete_all_history(client, seeded_prediction):
+    resp = client.delete("/history/all")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "success"
+
+    from src.db import get_connection
+
+    con = get_connection(read_only=True)
+    try:
+        assert con.execute("SELECT COUNT(*) FROM predictions").fetchone()[0] == 0
+    finally:
+        con.close()
+
+
+# ── Зворотний зв'язок ───────────────────────────────────────────────────
+
+
+@patch("src.analyzer.evolution_engine.trigger_auto_evolution_check")
+def test_feedback_writes_row(mock_evolution, client, seeded_prediction):
+    resp = client.post(
+        f"/feedback/{seeded_prediction}", data={"won": "true", "actual_place": "1"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "success"
+
+    from src.db import get_connection
+
+    con = get_connection(read_only=True)
+    try:
+        row = con.execute(
+            "SELECT won, actual_place FROM feedback WHERE prediction_id = ?", [PRED_ID]
+        ).fetchone()
+    finally:
+        con.close()
+    assert row is not None
+    assert row[1] == 1
+
+
+@patch("src.analyzer.evolution_engine.trigger_auto_evolution_check")
+def test_feedback_unknown_prediction_is_404(mock_evolution, client):
+    resp = client.post("/feedback/nope", data={"won": "false"})
+    assert resp.status_code == 404
+
+
+# ── Генерація ТЗ і активів ──────────────────────────────────────────────
+
+
+@patch("src.analyzer.techspec_pipeline.generate_and_save_techspec")
+def test_generate_techspec_uses_pipeline(mock_gen, client, seeded_prediction):
+    mock_gen.return_value = {"status": "ok", "hours": 48}
+    resp = client.post(f"/techspec/{seeded_prediction}/0")
+    assert resp.status_code == 200
+    assert resp.json()["hours"] == 48
+    mock_gen.assert_called_once()
+
+
+@patch("src.analyzer.assets_generator.generate_project_assets")
+def test_generate_assets_requires_techspec(mock_assets, client, seeded_prediction):
+    mock_assets.return_value = {"readme": "# hi"}
+    resp = client.post(f"/generate_assets/{seeded_prediction}")
+    assert resp.status_code == 200
+    assert resp.json()["readme"] == "# hi"
+
+
+def test_generate_assets_unknown_is_404(client):
+    resp = client.post("/generate_assets/nope")
+    assert resp.status_code == 404
+
+
+# ── ML-стан ─────────────────────────────────────────────────────────────
+
+
+def test_retrain_check_returns_json(client):
+    resp = client.get("/ml/retrain-check")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "suggest_retrain" in body
+
+
+@patch("src.api.routes_ml.run_ml_pipeline")
+def test_retrain_starts_background_task(mock_pipeline, client):
+    resp = client.post("/ml/retrain")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "retraining started"
+
+
+def test_evolution_endpoint_returns_json(client):
+    resp = client.get("/ml/evolution")
+    assert resp.status_code == 200
+    assert isinstance(resp.json(), (dict, list))
+
+
+def test_recommend_endpoint_does_not_crash(client):
+    """Рекомендація: 200 або чесний 404 (нема чого рекомендувати)."""
+    resp = client.get("/api/hackathon/recommend")
+    assert resp.status_code in (200, 404)
+    if resp.status_code == 404:
+        assert "error" in resp.json()
