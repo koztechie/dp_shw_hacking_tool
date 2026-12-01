@@ -20,11 +20,11 @@ TABLES = ("hackathons", "projects", "features")
 #  - `feature_store` — модуль;
 #  - `end_date` — крос-посилання на колонку ІНШОЇ таблиці (features залежить
 #    від неї через days_before_deadline);
-#  - `v1` — назва міграції, а не колонка.
+#  - `v1`/`v3` — назви міграцій, а не колонки.
 ALLOWED_NON_COLUMNS = {
     "hackathons", "projects", "features", "predictions", "feedback",
     "experiments", "ai_calls", "audit_log", "prompts", "schema_version",
-    "ml_features", "feature_store", "award_type", "end_date", "v1",
+    "ml_features", "feature_store", "award_type", "end_date", "v1", "v3",
 }
 
 
