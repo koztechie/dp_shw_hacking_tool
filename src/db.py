@@ -335,6 +335,17 @@ MIGRATIONS = [
     UPDATE hackathons SET prize_total = NULL WHERE prize_total = 'Unknown';
     UPDATE hackathons SET participant_count = NULL WHERE participant_count = 0;
     """,
+    # v5: Аудит міток — `projects.award_type` (етап 20 PLAN_64, факт F8).
+    # `is_winner = (prize_track IS NOT NULL)` робив «переможцем» будь-який бейдж,
+    # тому серед 148 «переможців» було 66 відзнак за участь (44.6% шуму).
+    # Правило і семантика — docs/DATA_CONTRACT.md §3; обчислення —
+    # src/analyzer/award_classifier.py (єдине джерело правди, не SQL).
+    # Тут ЛИШЕ колонка: значення заповнює backfill_award_types() з init_db,
+    # щоб правило не довелося дублювати в SQL і в Python.
+    # Значення: grand | track | participation | none.
+    """
+    ALTER TABLE projects ADD COLUMN IF NOT EXISTS award_type VARCHAR;
+    """,
 ]
 
 def reset_training_tables(con) -> dict:
@@ -349,10 +360,16 @@ def reset_training_tables(con) -> dict:
     що й init_db — джерело правди одне: MIGRATIONS.
 
     Таблиці без FK (predictions, feedback) чистяться звичайним DELETE.
+
+    ВАЖЛИВО (етап 20): після перебудови застосовуються ВСІ міграції після v0,
+    а не лише v1. `CREATE OR REPLACE` відкочує таблицю до стану v0, тож колонки
+    з v3/v4/v5 (`date_parse_ok`, `prize_amount`, `prize_currency`, `award_type`)
+    зникали б після кожного скидання — втрата колонок без жодного
+    застереження. Усі міграції після v0 ідемпотентні (IF NOT EXISTS /
+    UPDATE ... WHERE), тому повторне застосування безпечне.
     """
     counts: dict = {}
     ddl_v0 = MIGRATIONS[0]
-    ddl_v1 = MIGRATIONS[1]
 
     # 1) Таблиці, що мають FK-дочірні залежності: перебудова порожніх
     for name in ("features", "projects", "hackathons"):
@@ -369,9 +386,11 @@ def reset_training_tables(con) -> dict:
         counts[name] = con.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
         con.execute(f"DELETE FROM {name}")
 
-    # 3) Повторне застосування v1 (ALTER ... IF NOT EXISTS / CREATE INDEX IF NOT
-    # EXISTS) — відновлює колонку has_video та індекси, знищені разом із таблицями.
-    con.execute(ddl_v1)
+    # 3) Повторне застосування v1..vN (ALTER ... IF NOT EXISTS / CREATE INDEX
+    # IF NOT EXISTS) — відновлює колонки v3/v4/v5, `has_video` та індекси,
+    # знищені разом із таблицями.
+    for migration in MIGRATIONS[1:]:
+        con.execute(migration)
 
     logger.info(f"🧹 Навчальні таблиці очищено: {counts}")
     return counts
@@ -416,6 +435,17 @@ def init_db():
                 con.execute(migration)
                 con.execute("INSERT INTO schema_version VALUES (?)", [i])
                 con.commit()
+
+        # Бекфіл `award_type` після міграцій (етап 20 PLAN_64): правило живе
+        # в Python (award_classifier), не в SQL — інакше довелося б дублювати.
+        # Виконується лише для NULL, тому на порожній/свіжій базі це no-op,
+        # а відновлена з бекапу база отримує 100% покриття міток.
+        from src.analyzer.award_classifier import backfill_award_types
+
+        filled = backfill_award_types(con)
+        if filled:
+            con.commit()
+            logger.info(f"🏷️ award_type заповнено для {filled} проектів.")
                 
         # Міграція для існуючої таблиці, що була створена без DEFAULT
         try:

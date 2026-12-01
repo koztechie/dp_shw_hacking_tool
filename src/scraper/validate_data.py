@@ -32,6 +32,33 @@ def validate():
         print(f"🚀 Проектів зібрано: {p_count}")
         print(f"🏅 З них переможців: {w_count}")
         print(f"📊 Загальний Win rate: {win_rate}")
+
+        # Аудит міток (етап 20 PLAN_64): бейдж треку != перемога,
+        # тому реальні позитиви — це grand+track, а не is_winner.
+        print("\n=== АУДИТ МІТОК (award_type) ===")
+        from src.analyzer.award_classifier import audit_awards
+
+        for award_type, cnt in con.execute(
+            f"""SELECT award_type, COUNT(*) FROM projects
+                GROUP BY 1 ORDER BY COUNT(*) DESC"""
+        ).fetchall():
+            print(f"  {str(award_type):<14} {cnt}")
+
+        audit = audit_awards(con)
+        positive_pct = (audit["positive"] / audit["total"] * 100) if audit["total"] else 0.0
+        raw_pct = (w_count / p_count * 100) if p_count else 0.0
+        print(f"  📌 Базовий is_winner (сире):   {w_count}/{p_count} = {raw_pct:.2f}%")
+        print(f"  📌 Реальні перемоги (grand+track): {audit['positive']}/{audit['total']} = {positive_pct:.2f}%")
+        print(
+            f"  📌 Прибрано хибних позитивів: "
+            f"{w_count - audit['positive']} ({w_count - audit['positive']}/{w_count})"
+        )
+        print(
+            f"  {'✅ Аудит пройдено' if audit['ok'] else '❌ Аудит НЕ пройшов'}: "
+            f"NULL={audit['nulls']}, невідомих={audit['unknown_values']}, "
+            f"дрейф={audit['drift']}"
+            + (f", приклади={audit['drift_samples']}" if audit["drift"] else "")
+        )
         
         # Аналіз найпопулярніших технологій серед ПЕРЕМОЖЦІВ
         print("\n=== ТОП-20 ТЕХНОЛОГІЙ ПЕРЕМОЖЦІВ ===")

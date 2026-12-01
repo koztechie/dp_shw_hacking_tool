@@ -13,6 +13,7 @@ from src.scraper.projects_scraper import fetch_hackathon_projects, extract_subdo
 from src.scraper.project_detail_scraper import scrape_project_detail
 from src.scraper.github_scraper import get_github_metrics
 from src.scraper.period_parser import parse_submission_period_detailed
+from src.analyzer.award_classifier import classify_award
 from src.db import get_connection, init_db
 
 STOP_WORDS = ["student", "university", "high school", "internal", "closed"]
@@ -143,14 +144,19 @@ def run_full_ingestion(max_pages: int = 50):
                                     INSERT OR IGNORE INTO projects (
                                         id, hackathon_id, title, description, tech_tags,
                                         team_size, likes, github_url, demo_url, is_winner,
-                                        prize_track, win_score, readme_length, commit_count_48h,
+                                        prize_track, award_type,
+                                        win_score, readme_length, commit_count_48h,
                                         project_url, scraped_at
-                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, current_timestamp)
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, current_timestamp)
                                 """, [
                                     pd["id"], h_id, pd["title"], pd["description"],
                                     json.dumps(pd["tech_tags"]), pd["team_size"], pd["likes"],
                                     pd["github_url"], pd["demo_url"], pd["is_winner"],
-                                    pd["prize_track"], None, pd["readme_length"],
+                                    pd["prize_track"],
+                                    # Мітка обчислюється в момент запису (етап 20): бейдж
+                                    # треку != перемога. Правило — award_classifier.
+                                    classify_award(pd["prize_track"], pd["is_winner"]),
+                                    None, pd["readme_length"],
                                     pd["commit_count"], pd["url"]
                                 ])
                             except Exception as e:

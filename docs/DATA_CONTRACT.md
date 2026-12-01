@@ -44,7 +44,7 @@
 
 ---
 
-## 2. Таблиця `projects` (16 колонок)
+## 2. Таблиця `projects` (17 колонок)
 
 | Колонка | Тип | NULL дозволений? | Семантика / допуск |
 |---|---|---|---|
@@ -59,6 +59,7 @@
 | `demo_url` | VARCHAR | так | Посилання на демо; NULL у 199/2519 |
 | `is_winner` | BOOLEAN | **ні** | **Див. §3 — робоча дефініція «переможець».** `FALSE` ≠ «програв», а частіше «даних про трек немає» |
 | `prize_track` | VARCHAR | так | Текст номінації/треку; **NULL у 2371/2519** = трек не визначено. Класифікація — §3 |
+| `award_type` | VARCHAR | так | **Очищена мітка** (міграція `v5`, етап 20): `grand` / `track` / `participation` / `none`. Обчислюється в Python (`src/analyzer/award_classifier.py`), **не в SQL** — щоб правило не дублювалось. **`award_type` і є міткою для навчання, а не `is_winner`** (див. §3.3). 100% покриття: 2519/2519, 0 NULL |
 | `win_score` | FLOAT | так | **NULL у 2519/2519** — поле не заповнюється скрапером (порожнє за замовчуванням) |
 | `readme_length` | INTEGER | **ні** | Довжина README; **`0` = невідомо/немає**, не «порожній README з нулем символів» |
 | `commit_count_48h` | INTEGER | **ні** | Коміти за 48 год; `0` = невідомо або немає активності (не розрізняється) |
@@ -73,43 +74,79 @@
 ## 3. Робоча дефініція «переможець»
 
 ```sql
-is_winner = (prize_track IS NOT NULL)
+is_winner = (prize_track IS NOT NULL)      -- СИРОЕ: бейдж треку є
+award_type = classify_award(prize_track)   -- ОЧИЩЕНЕ: чи це справжня перемога
 ```
 
-Тобто: **`is_winner = TRUE` означає «у цього проєкту є текст номінації/треку»**,
-а не «виграв приз». Це свідомий компроміс скрапера (етап 20 має уточнити).
+**`is_winner = TRUE` означає лише «у цього проєкту є текст номінації/треку»**,
+а не «виграв приз». Це свідомий компроміс скрапера, і він лишається на місці
+(сире поле не переписуємо — воно потрібне для аудиту). **Для навчання
+використовується `award_type`** (міграція `v5`, етап 20 PLAN_64).
 
-### 3.1 Класифікація `prize_track` (виміряно на 2026-12-01)
+### 3.1 Правило `award_type` (етап 20, виміряно на 2026-12-01)
 
-| Клас | Правило (case-insensitive підрядок) | Рядків | Приклади |
+Джерело правди — `src/analyzer/award_classifier.py::classify_award`. Правило
+застосовується **в порядку**, перше збіг переважає:
+
+| Правило | Патерн (case-insensitive) | Рядків | Приклади |
 |---|---|---|---|
-| **`participation`** | `participation`, `certificate`, `completion`, `participant`, `honorary participation`, `genuine effort` | **58** | `Participation Prize` (21), `Participation & Completion Recognition` (16), `Participation` (11), `Participation Certificates` (4), `Honorary Participation`, `Participant` |
-| **`award`** | решта: місця (`1st/2nd/3rd`, `place`, `runner up`), трекові й спеціальні нагороди (`best …`, `award`, `champion`, `prize`, `honourable mention`, `finalist`) | **90** | `First Place – Frostbyte Champion`, `Best Use of Gemini API`, `Honorable Mention`, `3rd Prize`, `Google Swag Kit` |
-| **NULL** | `prize_track IS NULL` | **2371** | трек не визначено → `is_winner = FALSE` |
+| **`none`** | `is_winner = FALSE` або `prize_track` порожній | **2371** | трек не визначено |
+| **`participation`** | `particip`, `completion`, `certificate`, `swag`, `genuine effort`, `honorary participation`, `internship` | **66** | `Participation Prize` (21), `Participation & Completion Recognition` (16), `Participation` (11), `Google Swag Kit` (4) |
+| **`grand`** | `grand`, `overall`, `best in show` | **4** | `1st Place Overall`, `1st Place - Grand`, `3rd Overall` |
+| **`track`** | решта: `place`, `prize`, `award`, `best`, `champion`, `runner`, `1st/2nd/3rd`, `mention`, `top N`, `excellence`, `people's`, `advanced`, `challenge`, `most`… | **78** | `First Place – Frostbyte Champion`, `Best Use of Gemini API`, `Honorable Mention`, `Advanced | Mathematics` |
+| **`none`** (fallback) | текст не впізнано → **`none` + застереження в лозі** | **0** | жодного наявного значення |
 
-**Розподіл серед `is_winner = TRUE` (148 рядків):** 90 award + 58 participation.
+**Чому `participation` перевіряється ПЕРЕД `track`:** `Participation Prize`
+містить слово «prize», але це не призове місце. Саме це значення (21 рядок)
+було найбільшим джерелом шуму.
+
+**Чому невідомий текст → `none`, а не `track`:** краще чесний «не знаю»,
+ніж вигаданий позитив. Невідоме не є підтвердженою перемогою.
+
+**Розподіл серед `is_winner = TRUE` (148 рядків):** 82 нагороди
+(4 `grand` + 78 `track`) + 66 `participation`.
 
 ### 3.2 Відомі неоднозначності (чесно, без припущень)
 
+Три випадки, де правило — судження, а не факт. Усі вони пройшли ручну звірку
+(вибірка 30/30), але лишаються **помилковими в обидва боки**:
+
 * **`participation` — це шум у мітці для задачі «прогноз перемоги»** (факт F8):
-  58 із 148 «переможців» отримали визнання участі, а не нагороду. Етап 20
-  планує правило `award_type` (`grand/track/participation/none`) і чистку міток.
-* **Неоднозначні значення, які правило відносить до `award`, але це не місце:**
-  `Internship Opportunities`, `Interview Cake Prize`, `Top 10 Rankings - Mentoring`,
-  `Finalist Certificate + Custom .xyz Domain` (містить «certificate», але це
-  приз), `Certificate of Highest Distinction`.
-* **Артефакти парсера:** `Domain Excellence s (10 Categories)`, `People's Coice`
-  (опечатка на Devpost), `Advanced | Mathematics` — зберігаються як є, не нормалізуються.
-* **Правило не впізнає:** `Swag Kit` без контексту, `Genuine Effort- All in!`
-  (відносить до `participation` через «effort»? — **ні**: правило шукає
-  `genuine effort` ✓ → participation).
+  66 із 148 «переможців» (44.6%) отримали визнання участі, а не нагороду.
+* **`Internship Opportunities` → `participation`.** Не є конкурсним місцем
+  і не є присвоєною нагородою — це перелік можливостей. Якщо виявиться, що
+  його давали за перемогу в треку, це **хибний негатив** (1 рядок).
+* **`Finalist Certificate…`, `Certificate of Highest Distinction` →
+  `participation`** за явним правилом плану «Certificates → окремий статус».
+  Фіналіст — досягнення, але не призове місце. **Хибний негатив** (2 рядки).
+* **`Google Swag Kit` / `Swag Kit` → `participation`** (5 рядків): сваг —
+  не конкурcна нагорода.
+* **Артефакти парсера зберігаються як є, не нормалізуються:**
+  `Domain Excellence s (10 Categories)`, `People's Coice` (опечатка Devpost),
+  `Advanced | Mathematics`.
 
 ### 3.3 Вплив на навчання
 
-* `is_winner` — цільова змінна `feature_store` (`FEATURE_TARGET`).
-* Баланс класів: **148 / 2519 ≈ 5.9%** позитивів, з яких ~39% — `participation`.
+* **Цільова змінна для навчання — `award_type IN ('grand','track')`, не
+  `is_winner`.** Поки це ще не перемкнуто в `config/features.FEATURE_TARGET`
+  (див. нижче).
+* **Баланс класів змінився (задокументовано, виміряно на 2519 рядків):**
+
+  | | Рядків | % позитивів |
+  |---|---|---|
+  | Було: `is_winner = TRUE` (сире) | 148 | **5.88%** |
+  | Стало: `award_type IN ('grand','track')` | 82 | **3.26%** |
+  | Прибрано хибних позитивів | **66** | 44.6% з 148 |
+
 * **Не рахувати `participation` як перемогу без усвідомленого рішення** —
   інакше модель вчиться передбачати «отримати сертифікат учасника».
+* **Свідомо відкладено (тригер — етап 29, backfill `features`):** перемикання
+  `FEATURE_TARGET` на `award_type`. Зробити зараз — значить одночасно міняти
+  `config/features`, `src/ml/prepare_dataset.py` (6 хардкоджених `"is_winner"`),
+  `src/analyzer/eda.py`, `organizer_osint.py`, `src/api/main.py` при порожній
+  таблиці `features` (0 рядків), тобто без жодного виміряного сигналу, чи
+  нова мітка покращує модель. Покриття й аудит уже є — перемикання залишилось
+  одним рішенням на етапі навчання.
 
 ---
 
