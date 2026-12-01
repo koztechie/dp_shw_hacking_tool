@@ -1,57 +1,128 @@
 name: Antifragile CI
 
+# Етап 13 PLAN_64: правдивий і швидкий CI.
+#  - unit:        швидкий зворотний зв'язок на push і PR (~1–2 хв)
+#  - integration: повний набір зі скроном покриття + артефакт (PR/merge)
+#  Гарди шляхів і секретів — на початку unit, щоб падати ДО встановлення залежностей.
+#  Відкат: git revert цього файлу (попередня версія workflow — коміт до 4d0bca9).
+
 on:
   push:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
 
+env:
+  ENV: testing
+  API_SECRET_KEY: test_api_key
+  MIMO_API_KEY: "dummy_key"
+  OPENROUTER_API_KEY: "dummy_key"
+  SENTRY_DSN: ""
+  MODEL_SIGN_KEY: "ci-test-hmac-key-not-for-prod-use-only"
+  CSRF_SECRET: "ci-test-csrf-secret-not-for-prod-use"
+
 jobs:
-  test:
-    name: Run Pytest Suite
+  unit:
+    name: Unit Tests (+ гарди)
     runs-on: ubuntu-latest
-    
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.12"
-        cache: "pip"
+      # uv: єдина версія Python 3.12, кеш за requirements.lock.txt
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          cache-dependency-glob: requirements.lock.txt
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        # torch ставимо ЛИШЕ CPU-індексу: sentence-transformers тягне torch,
-        # а CUDA-бібліотеки (~2.5 ГБ) сповільнили б CI і можуть не вміститись
-        pip install torch --index-url https://download.pytorch.org/whl/cpu
-        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-        pip install pytest pytest-cov pytest-timeout pytest-mock httpx
+      # ── Гард 1: застарілі шляхи (факт F15) ────────────────────────────
+      # Дивимось ЛИШЕ у коді/конфігурації: docs/ легітимно описують історію.
+      # Сам workflow виключено — він містить цей же рядок-патерн.
+      - name: Stale paths guard (F15)
+        run: |
+          set -euo pipefail
+          echo "Перевірка: 'mavi-step' не має бути в коді/конфігурації"
+          if git grep -nI "mavi-step" -- \
+              '*.py' '*.sh' '*.service' '*.yml' '*.yaml' '*.toml' '*.ini' '*.cfg' \
+              ':!.github/workflows/tests.yml' ; then
+            echo "::error::Знайдено застарілі шляхи mavi-step (див. факт F15 у docs/STATUS.md)"
+            exit 1
+          fi
+          echo "OK: застарілих шляхів у коді немає"
 
-    - name: Run Tests with Coverage
-      env:
-        ENV: testing
-        API_SECRET_KEY: test_api_key
-        MIMO_API_KEY: "dummy_key"
-        OPENROUTER_API_KEY: "dummy_key"
-        SENTRY_DSN: ""
-        MODEL_SIGN_KEY: "ci-test-hmac-key-not-for-prod-use-only"
-        CSRF_SECRET: "ci-test-csrf-secret-not-for-prod-use"
-      run: |
-        pytest -x --maxfail=3
+      # ── Гард 2: секрети ────────────────────────────────────────────────
+      # git grep шукає лише у трекованих файлах (.env не трекується).
+      # Літерали-приклади в коді (r'sk-[a-zA-Z0-9]{20,}') НЕ збігаються з
+      # цим патерном: після 'sk-' іде '['. gitleaks не встановлюємо —
+      # нульова нова залежність, детермінований результат.
+      - name: Secrets guard
+        run: |
+          set -euo pipefail
+          PATTERNS='sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY'
+          if git grep -nIE "$PATTERNS" -- . ; then
+            echo "::error::Знайдено можливий секрет у трекованих файлах"
+            exit 1
+          fi
+          echo "OK: секретів не знайдено"
 
-    - name: Guard — suite size (етап 11 PLAN_64)
-      env:
-        ENV: testing
-        API_SECRET_KEY: test_api_key
-        MODEL_SIGN_KEY: "ci-test-hmac-key-not-for-prod-use-only"
-        CSRF_SECRET: "ci-test-csrf-secret-not-for-prod-use"
-      run: |
-        COUNT=$(pytest --collect-only -q -o addopts="" --ignore=tests/debug | tail -1 | awk '{print $1}')
-        echo "Зібрано тестів: $COUNT"
-        if ! [[ "$COUNT" =~ ^[0-9]+$ ]] || [ "$COUNT" -lt 225 ]; then
-          echo "❌ Менше 225 тестів — видалено тести або зламано збір"
-          exit 1
-        fi
+      - name: Install environment (Python 3.12 + lock)
+        run: |
+          set -euo pipefail
+          uv python install 3.12
+          uv venv --python 3.12 venv
+          # torch ЛИШЕ CPU-індексу: sentence-transformers тягнув би CUDA (~2.5 ГБ)
+          uv pip install --python venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --python venv/bin/python -r requirements.lock.txt \
+            --extra-index-url https://download.pytorch.org/whl/cpu
+
+      # Швидкий прогін: лише tests/unit, без покриття (покриття — в integration)
+      - name: Unit tests
+        run: |
+          ./venv/bin/python -m pytest tests/unit -q -p no:cacheprovider \
+            -o addopts="--timeout=120 --strict-markers --disable-warnings"
+
+      # Гард етапу 11: тести не можна тихо видалити
+      - name: Guard — suite size
+        run: |
+          COUNT=$(./venv/bin/python -m pytest --collect-only -q -o addopts="" \
+                    --ignore=tests/debug -p no:cacheprovider 2>/dev/null | tail -1 | awk '{print $1}')
+          echo "Зібрано тестів: $COUNT"
+          if ! [[ "$COUNT" =~ ^[0-9]+$ ]] || [ "$COUNT" -lt 225 ]; then
+            echo "::error::Менше 225 тестів — видалено тести або зламано збір"
+            exit 1
+          fi
+
+  integration:
+    name: Full Suite + Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          cache-dependency-glob: requirements.lock.txt
+
+      - name: Install environment (Python 3.12 + lock)
+        run: |
+          set -euo pipefail
+          uv python install 3.12
+          uv venv --python 3.12 venv
+          uv pip install --python venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --python venv/bin/python -r requirements.lock.txt \
+            --extra-index-url https://download.pytorch.org/whl/cpu
+
+      # Той самий наказ, що й локально: gate --cov-fail-under=74 з pytest.ini
+      - name: Full suite with coverage
+        run: ./venv/bin/python -m pytest -p no:cacheprovider --cov-report=html
+
+      # ③ Артефакт coverage-звіту (htmlcov/index.html)
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: htmlcov/
+          if-no-files-found: warn
+          retention-days: 14
