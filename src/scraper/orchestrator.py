@@ -102,17 +102,27 @@ def _process_single_project(p: dict, h_id: str) -> dict:
         "detail_ok": detail_ok,
     }
 
-def run_full_ingestion(max_pages: int = 50):
+def run_full_ingestion(max_pages: int = 50, hackathons: list[dict] | None = None):
     """
     Повний цикл збору даних з Devpost.
     Використовує Lightweight ThreadPool для паралельного I/O мережі,
     уникаючи важких Celery/Redis.
+
+    `hackathons` — готовий список записів замість API-списку. Потрібен для
+    ТОЧКОВОГО ретро-скрапінгу (етап 23): API-список віддає лише свіжі
+    завершені хакатони, а наші старі записи з нього випали (виміряно:
+    10 із 87 після 60 сторінок). Записи формуються з нашої БД
+    (`scripts/retro_scrape.py`).
     """
     logger.info("Запуск ініціалізації бази даних...")
     init_db()
-    
-    hackathons_list = fetch_ended_hackathons(max_pages=max_pages)
-    logger.info(f"Отримано список із {len(hackathons_list)} хакатонів. Починаємо оркестрацію...")
+
+    if hackathons is not None:
+        hackathons_list = hackathons
+        logger.info(f"Отримано готовий список із {len(hackathons_list)} хакатонів.")
+    else:
+        hackathons_list = fetch_ended_hackathons(max_pages=max_pages)
+        logger.info(f"Отримано список із {len(hackathons_list)} хакатонів. Починаємо оркестрацію...")
     
     for idx, h in enumerate(hackathons_list, start=1):
         # Нормалізація ПЕРЕД ключем (етап 21 PLAN_64): інакше http/https,
@@ -138,9 +148,16 @@ def run_full_ingestion(max_pages: int = 50):
         
         try:
             detail = scrape_hackathon_detail(h_url)
-            sponsors = detail.get("sponsors", [])
-            if not sponsors:
+            # Пропускаємо ЛИШЕ за відсутності відповіді (scrape повернув `{}`).
+            # Раніше тут було `if not sponsors: continue`, що також відкидало
+            # сторінки, які завантажились, але не мають логотипів спонсорів, —
+            # і такий хакатон НІКОЛИ не оновився б. Етап 23 (ретро-скрапинг)
+            # потребує, щоб оновлювався кожен реально доступний хакатон.
+            if not detail:
+                logger.warning(f"⚠️ Детальну сторінку не завантажено, пропущено: {h_title}")
                 continue
+
+            sponsors = detail.get("sponsors", [])
             
             subdomain = extract_subdomain(h_url)
             projects = fetch_hackathon_projects(subdomain)
@@ -152,6 +169,21 @@ def run_full_ingestion(max_pages: int = 50):
             # фіксує якість парсингу: False = рядок був, але ми його не
             # зрозуміли (див. docs/DATA_CONTRACT.md, розділ hackathons).
             period = parse_submission_period_detailed(h.get("submission_period_dates"))
+
+            # ФОЛБЕК НА JSON-LD (етап 23): API-список більше не віддає наших
+            # старих хакатонів — виміряно 2026-12-01, після 60 сторінок
+            # (1200 записів) знайдено лише 10 із 87. Без цього фолбеку
+            # перескрап не оновив би дати для 77 рядків. Сторінка хакатону
+            # має schema.org `startDate`/`endDate` — на КОЖНІЙ (20/20);
+            # `scrape_hackathon_detail` уже витягує їх у `start_date`/`end_date`.
+            # Беремо його лише коли список не дав ISO-дати.
+            if period["start"] is None and detail.get("start_date"):
+                period = {
+                    "start": detail["start_date"],
+                    "end": detail.get("end_date"),
+                    "ok": True,
+                }
+
             start_date, end_date, date_parse_ok = period["start"], period["end"], period["ok"]
             if not date_parse_ok:
                 logger.warning(
@@ -167,11 +199,9 @@ def run_full_ingestion(max_pages: int = 50):
                 # `scraped_at` — оновлюється.
                 #
                 # Збагачення з детальної сторінки тут можна оновлювати
-                # безумовно: вище стоїть `if not sponsors: continue`, а
-                # порожній `sponsors` означає, що `scrape_hackathon_detail`
-                # повернув `{}` (збій) або на сторінку справді немає спонсорів.
-                # Тобто до цього INSERT ми потрапляємо лише з реально
-                # завантаженою сторінкою.
+                # безумовно: вище стоїть `if not detail: continue`, тобто до
+                # цього INSERT ми потрапляємо лише з реально завантаженою
+                # сторінкою (деталі й спонсори — з неї самої).
                 con.execute("""
                     INSERT INTO hackathons (
                         id, url, title, organizer, start_date, end_date, date_parse_ok,

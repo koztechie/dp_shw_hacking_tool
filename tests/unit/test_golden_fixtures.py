@@ -122,9 +122,21 @@ def test_fixture_is_normalized_no_tokens(rel):
         return
 
     assert "REDACTED" in text, f"{rel}: немає сліду нормалізації — фікстура, можливо, сира"
-    assert "<script" not in text.lower(), f"{rel}: лишились скрипти (токени)"
 
     soup = BeautifulSoup(text, "lxml")
+    # Скрипти заборонені, КРІМ JSON-LD: це структуровані дані schema.org
+    # (не код і не токен), і саме в них лежать `startDate`/`endDate`
+    # хакатону — джерело дат для ретро-скрапінгу (етап 23).
+    stray_scripts = [
+        s for s in soup.find_all("script")
+        if (s.get("type") or "").lower() != "application/ld+json"
+    ]
+    assert not stray_scripts, (
+        f"{rel}: лишились скрипти (токени): "
+        f"{[s.get('type') or s.get('src') for s in stray_scripts][:3]}"
+    )
+    assert not soup.find_all("style"), f"{rel}: лишились стилі"
+
     meta = soup.find("meta", attrs={"name": "csrf-token"})
     if meta is not None:
         assert meta.get("content") == "REDACTED", (
@@ -173,7 +185,10 @@ def test_detail_rich_full_data():
     assert d["prize_total"] == "$ 100,000 in prizes"
     assert d["prize_amount"] == 100000, "сума має бути 100000, а НЕ 100"
     assert d["prize_currency"] == "USD"
-    assert d["participant_count"] == 46642
+    # Живий лічильник: фікстуру оновлено 2026-12-01, значення заморожене тут.
+    # Після `scripts/fetch_fixtures.py` число може зсунутись на одиниці —
+    # саме тому воно і зазначене точно: зсув має бути видно в git diff.
+    assert d["participant_count"] == 46641
     assert d["themes"] == ["Machine Learning/AI", "DevOps", "Productivity"]
     assert sorted(d["sponsors"]) == ["OpenAI"]
     assert d["judging_criteria"].startswith("Judging Criteria")
@@ -278,7 +293,9 @@ def test_project_page_with_empty_data():
     assert p["prize_track"] is None, "немає бейджа — отже, не переможець"
     assert p["github_url"] is None
     assert p["demo_url"] is None
-    assert p["team_size"] == 1
+    # 2 учасники: `.software-team-member` (старий `.members .user-profile`
+    # повертав би 1 — саме цей тест і зловив мертвий селектор, етап 23)
+    assert p["team_size"] == 2
     assert set(p["tech_tags"]) == {"angular.js", "python"}
 
 
@@ -359,3 +376,107 @@ def test_winner_selector_matches_live_gallery(fixture):
         f"у {fixture} жоден картковий селектор переможця не збігся — "
         "розмітку Devpost змінено, оновіть фікстури й селектори"
     )
+
+
+# ── Дати з JSON-LD (етап 23 PLAN_64) ───────────────────────────────────
+#
+# API-список більше не віддає наших старих хакатонів (виміряно: 10 із 87
+# після 60 сторінок), а дати потрібні для ознаки `days_before_deadline`.
+# Джерело — schema.org на САМІЙ сторінці, воно є на кожній (перевірка 20/20).
+
+
+@pytest.mark.parametrize("fixture, start, end", [
+    ("hackathon_detail.html", "2026-05-21", "2026-05-26"),
+    ("hackathon_detail_rich.html", "2026-07-13", "2026-07-21"),
+    ("hackathon_detail_alt.html", "2026-04-28", "2026-04-28"),
+])
+def test_json_ld_dates_on_detail_fixtures(fixture, start, end):
+    """ОЧІКУВАНІ ЗНАЧЕННЯ: ISO-дати періоду подачі з JSON-LD."""
+    from bs4 import BeautifulSoup
+
+    from src.scraper.period_parser import dates_from_json_ld
+
+    result = dates_from_json_ld(BeautifulSoup(html(fixture), "lxml"))
+    assert result == {"start": start, "end": end, "ok": True}, fixture
+
+
+def test_scrape_detail_exposes_dates():
+    """`scrape_hackathon_detail` має повертати дати — їх же чекає оркестратор."""
+    d = detail_of("hackathon_detail.html")
+    assert d["start_date"] == "2026-05-21"
+    assert d["end_date"] == "2026-05-26"
+
+
+def test_json_ld_dates_are_iso_not_sliced():
+    """Головний інваріант F6: ніколи не різати рядок [:10]."""
+    from bs4 import BeautifulSoup
+
+    from src.scraper.period_parser import dates_from_json_ld
+
+    # JSON-LD без дат — чесний ok=False, а не вигадані дати
+    soup = BeautifulSoup(
+        '<html><body><script type="application/ld+json">'
+        '{"@type": ["Event","Hackathon"], "name": "x"}'
+        "</script></body></html>",
+        "lxml",
+    )
+    assert dates_from_json_ld(soup) == {"start": None, "end": None, "ok": False}
+
+    # Некоректна дата в JSON-LD не проходить
+    soup = BeautifulSoup(
+        '<html><body><script type="application/ld+json">'
+        '{"@type": ["Event"], "startDate": "2026-13-45T00:00:00"}'
+        "</script></body></html>",
+        "lxml",
+    )
+    assert dates_from_json_ld(soup)["start"] is None
+
+
+def test_json_ld_dates_survive_normalization():
+    """Нормалізація фікстур не має з'їсти JSON-LD (інакше дати не покриті)."""
+    for fixture in ("hackathon_detail.html", "hackathon_detail_rich.html"):
+        assert "application/ld+json" in html(fixture), fixture
+        assert "startDate" in html(fixture), fixture
+
+
+# ── Розмір команди: 6-й мертвий селектор (етап 23) ─────────────────────
+#
+# `.members .user-profile` = 0 збігів і на фікстурах, і на живих сторінках.
+# Реальна розмітка — `.software-team-member`. Без виправлення `team_size`
+# дорівнював би 1 завжди, тобто ознака `team_size` з `ML_FEATURES` була б
+# константою (виміряно: 1 із 18 ознак — константа саме через це).
+
+
+def test_team_size_uses_live_member_selector():
+    """ОЧІКУВАНІ ЗНАЧЕННЯ: кількість `.software-team-member`."""
+    assert project_of("project_page.html")["team_size"] == 1
+    assert project_of("project_page_winner.html")["team_size"] == 1
+    # Ця фікстура має ДВОХ учасників — старий селектор повертав би 1
+    assert project_of("project_page_empty.html")["team_size"] == 2
+
+
+def test_team_size_falls_back_to_one_when_no_members():
+    """Без жодного селектора учасників — 1, а не 0 і не None."""
+    from unittest.mock import MagicMock, patch
+
+    from src.scraper.project_detail_scraper import scrape_project_detail
+
+    empty = MagicMock(text="<html><body><h1>X</h1></body></html>", status_code=200)
+    with patch("src.scraper.project_detail_scraper.safe_get", return_value=empty):
+        assert scrape_project_detail("https://x.devpost.com/software/y")["team_size"] == 1
+
+
+def test_team_size_old_selector_still_works():
+    """Обидва селектори живі: старий (`.members`) не можна прибрати."""
+    from unittest.mock import MagicMock, patch
+
+    from src.scraper.project_detail_scraper import scrape_project_detail
+
+    old_markup = MagicMock(text="""
+        <html><body>
+        <div class="members"><span class="user-profile">A</span>
+        <span class="user-profile">B</span><span class="user-profile">C</span></div>
+        </body></html>
+    """, status_code=200)
+    with patch("src.scraper.project_detail_scraper.safe_get", return_value=old_markup):
+        assert scrape_project_detail("https://x.devpost.com/software/y")["team_size"] == 3

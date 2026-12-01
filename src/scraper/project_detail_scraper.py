@@ -36,7 +36,17 @@ def scrape_project_detail(project_url: str) -> dict:
         demo_url = demo_el.get("href") if demo_el else None
         
         # 3. Розмір команди (підрахунок профілів учасників)
-        members = soup.select(".members .user-profile")
+        # `.members .user-profile` НЕ МАТЧИТЬ на живому Devpost (6-й мертвий
+        # селектор, виміряно на фікстурах і живих сторінках етапом 23:
+        # 0 збігів у всіх випадках). Реальна розмітка — `.software-team-member`
+        # (живі сторінки: 1 / 1 / 3 / 3 учасники). Наслідок без виправлення:
+        # `team_size` = 1 завжди, тобто одна з 18 ознак ML стає константою.
+        # Старий селектор лишається першим — поведінка на старій розмітці не
+        # змінюється.
+        members = (
+            soup.select(".members .user-profile")
+            or soup.select(".software-team-member")
+        )
         team_size = len(members) if members else 1
         
         # 4. Призовий трек / номінація (НОВИЙ АНТИКРИХКИЙ СЕЛЕКТОР)

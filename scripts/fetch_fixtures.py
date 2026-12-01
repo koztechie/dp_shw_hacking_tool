@@ -88,6 +88,7 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z]{2,}")
 # парсять тести. Ключі `scripts`/`csrf_meta` свідомо НЕ порівнюємо —
 # їх нормалізація і має змінити (це і є очищення).
 _SEMANTIC_KEYS = (
+    "dates",
     "prize", "themes", "sponsors", "judging", "participants", "entries",
     "badges", "titles", "h1", "github", "winner_spans", "built_with",
     "about", "eligibility",
@@ -99,12 +100,20 @@ def normalize_html(raw: str) -> str:
     soup = BeautifulSoup(raw, "lxml")
 
     # 1) Скрипти і стилі: токени, персональні дані, бойлерплейт.
-    #    Жоден наш селектор не залежить від них — перевіряє _probe().
+    #    ЖОДЕН наш селектор від них не залежить — перевіряє _probe().
+    #    ВИМЕНЯННЯ: `<script type="application/ld+json">` — це НЕ код, а
+    #    структуровані дані (schema.org), і саме в них лежать `startDate` /
+    #    `endDate` хакатону (етап 23). Їх лишаємо: без них фікстура не змогла
+    #    б покрити видобуток дат зі сторінки.
     #    Окремо — HTML-КОМЕНТАРІ: умовні коментарі IE (`<!--[if lt IE 9]>`)
     #    містять цілі `<script>` всередині, і `find_all("script")` їх не бачить.
     #    Коментарі не входять ні до тексту (`get_text`), ні до жодного
     #    селектора, тому їх видалення безпечне — і це підтверджує _probe().
-    for tag in soup.find_all(["script", "style"]):
+    for tag in soup.find_all("script"):
+        if (tag.get("type") or "").lower() == "application/ld+json":
+            continue
+        tag.decompose()
+    for tag in soup.find_all("style"):
         tag.decompose()
     for comment in soup.find_all(string=lambda s: isinstance(s, Comment)):
         comment.extract()
@@ -130,7 +139,19 @@ def _probe(html: str, kind: str) -> dict:
         hs = data.get("hackathons", [])
         return {"n": len(hs), "first_title": hs[0].get("title") if hs else None}
     soup = BeautifulSoup(html, "lxml")
+    # Дати з JSON-LD (етап 23): саме це джерело дає ISO-дати для хакатонів,
+    # які вже випали з API-списку (виміряно: лише 10 із 87 доступні там).
+    json_ld = None
+    for sc in soup.select('script[type="application/ld+json"]'):
+        try:
+            data = json.loads(sc.string or "")
+        except Exception:
+            continue
+        if isinstance(data, dict) and "Event" in str(data.get("@type", "")):
+            json_ld = (data.get("startDate"), data.get("endDate"))
+            break
     return {
+        "dates": json_ld,
         "prize": [e.get_text(" ", strip=True) for e in soup.select("#prizes-overview")],
         "themes": [e.get_text(strip=True) for e in soup.select(".theme-label")],
         "sponsors": len(soup.select("img.sponsor_logo_img"))

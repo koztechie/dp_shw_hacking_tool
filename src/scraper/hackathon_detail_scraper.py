@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 
 from src.logger import logger
 from src.scraper.http_client import safe_get
+from src.scraper.period_parser import dates_from_json_ld
 from src.scraper.prize_parser import find_prize_text, parse_prize
 
 def scrape_hackathon_detail(url: str) -> dict:
@@ -100,8 +101,16 @@ def scrape_hackathon_detail(url: str) -> dict:
             if meta_el:
                 banner_url = meta_el.get("content", "")
 
+        # 7. Дати періоду подачі з JSON-LD schema.org (етап 23 PLAN_64).
+        # API-список більше не дає наших старих хакатонів (виміряно: 10 із 87),
+        # а ці дані є на КОЖНІЙ сторінці. Повертаємо ISO `YYYY-MM-DD`;
+        # невідоме -> None (див. period_parser.iso_date: ніколи [:10] на вилучений).
+        dates = dates_from_json_ld(soup)
+
         return {
             "url": url,
+            "start_date": dates["start"],
+            "end_date": dates["end"],
             "prize_total": prize,
             "prize_amount": parsed_prize["amount"],
             "prize_currency": parsed_prize["currency"],

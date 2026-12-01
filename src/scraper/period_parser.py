@@ -22,8 +22,9 @@
     True  = формат розпізнано (включно з "Ongoing" і порожнім полем)
     False = рядок дат був, але ми його не зрозуміли -> сигнал для якості даних
 """
+import json
 import re
-from datetime import date
+from datetime import date, datetime
 
 _MONTHS = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
@@ -121,3 +122,67 @@ def parse_submission_period(raw) -> tuple[str | None, str | None]:
     """Сумісна обгортка: `(start_iso, end_iso)` для наявних викликів/тестів."""
     result = parse_submission_period_detailed(raw)
     return result["start"], result["end"]
+
+
+# ── JSON-LD: дати зі СТОРІНКИ хакатону (етап 23 PLAN_64) ──────────────
+#
+# Навіщо окреме джерело: API-список `devpost.com/api/hackathons` віддає
+# `submission_period_dates`, але наші старі записи вже ВИПАЛИ з нього —
+# виміряно на виробничій БД 2026-12-01: після 60 сторінок (1200 записів)
+# знайдено лише **10 із 87** наших хакатонів. Тобто перескрап із списку
+# не оновив би 77 рядків.
+#
+# Сторінка хакатону при цьому має структуровані дані schema.org:
+#   <script type="application/ld+json"> {"@type": ["Event","Hackathon"],
+#       "startDate": "2026-05-21T05:00:00.000-04:00",
+#       "endDate":   "2026-05-26T00:00:00.000-04:00", ...}
+# Це є на КОЖНІЙ сторінці (перевірено на вибірці 20/20).
+_ISO_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:T\d{2}:\d{2}.*)?$")
+
+
+def iso_date(value) -> str | None:
+    """`YYYY-MM-DD` зі структурованої ISO-дати або `None`.
+
+    **НІКОЛИ не ріже довільний рядок `[:10]`** — урок F6: саме так у базу
+    потрапило сміття `'Apr 05 - 0'`. Тут значення має бути цілим
+    ISO-8601 (`2026-05-21T05:00:00.000-04:00` або `2026-05-21`), пройти
+    синтаксичну перевірку **і** бути реальною датою (`strptime` ловить
+    `2026-13-01`). Інакше — чесний `None`.
+    """
+    if not value or not isinstance(value, str):
+        return None
+    match = _ISO_DATE_RE.match(value.strip())
+    if not match:
+        return None
+    candidate = match.group(1)
+    try:
+        datetime.strptime(candidate, "%Y-%m-%d")
+    except ValueError:
+        return None
+    return candidate
+
+
+def dates_from_json_ld(soup) -> dict:
+    """`{"start", "end", "ok"}` зі структурованих даних schema.org на сторінці.
+
+    Формат результату такий самий, як у `parse_submission_period_detailed`, —
+    щоб виклик міг просто підмінити інше джерело. `ok=True` лише коли
+    вдалося дістати ХОЧА Б ОДНУ дату; якщо JSON-LD немає або він без дат —
+    `ok=False` (тоді викликавці лишають попереднє рішення).
+    """
+    for block in soup.select('script[type="application/ld+json"]'):
+        try:
+            data = json.loads(block.string or "")
+        except (ValueError, TypeError):
+            continue
+        items = data if isinstance(data, list) else [data]
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if "Event" not in str(item.get("@type", "")):
+                continue
+            start = iso_date(item.get("startDate"))
+            end = iso_date(item.get("endDate"))
+            if start or end:
+                return {"start": start, "end": end, "ok": True}
+    return {"start": None, "end": None, "ok": False}

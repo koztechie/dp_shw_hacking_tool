@@ -134,3 +134,31 @@ def test_wrapper_matches_detailed():
         assert parse_submission_period(raw) == (
             detailed(raw)["start"], detailed(raw)["end"]
         )
+
+
+# ── iso_date: структурована ISO-дата, а НЕ зріз рядка (етап 23) ────────
+# Урок F6: `[:10]` на відрізаному рядку давав 'Apr 05 - 0' як «дату».
+
+from src.scraper.period_parser import iso_date
+
+
+def test_iso_date_accepts_real_iso():
+    assert iso_date("2026-05-21T05:00:00.000-04:00") == "2026-05-21"
+    assert iso_date("2026-05-21T00:00:00Z") == "2026-05-21"
+    assert iso_date("2026-05-21") == "2026-05-21"
+    assert iso_date("  2026-12-01  ") == "2026-12-01"
+
+
+def test_iso_date_rejects_garbage_and_slices():
+    """Ніколи не приймати частину рядка — це і є захист від F6."""
+    for bad in (
+        "Apr 05 - 0",              # урожай F6
+        "May 21 - 2 to - 26, 2026",
+        "2026052100",              # без роздільників
+        "2026-05-21T05",           # обірваний час
+        "2026-05-21 junk",         # зайве після дати
+        "2026-13-01",              # неіснуючий місяць
+        "2026-02-31",              # неіснуючий день
+        "", None, 123, "  ",
+    ):
+        assert iso_date(bad) is None, bad
