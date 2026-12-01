@@ -182,11 +182,25 @@ def test_delete_all_history(client, seeded_prediction):
     assert resp.status_code == 200
     assert resp.json()["status"] == "success"
 
-    from src.db import get_connection
+    from config.settings import SETTINGS
+    from src.db import DuckDBPool, get_connection
 
     con = get_connection(read_only=True)
     try:
-        assert con.execute("SELECT COUNT(*) FROM predictions").fetchone()[0] == 0
+        row = con.execute("SELECT COUNT(*) FROM predictions").fetchone()
+        # Діагностика замість тихого `None[0]` (етап 21): цей тест іноді падає
+        # в ПОВНОМУ прогоні (спостережено 1 раз за 7) і завжди проходить
+        # окремо. Належить до відомого класу флаків «гонка фонового потоку
+        # аудиту з межами фікстур DuckDBPool» (етапи 15/16, та сама історія,
+        # що в `test_record_ai_call_writes_row`). Наступного разу одразу видно,
+        # яке з'єднання і на яку базу воно вказує.
+        assert row is not None and row[0] == 0, (
+            f"fetchone() -> {row!r}; db_path={SETTINGS.db_path}; "
+            f"pool: read_con={DuckDBPool._read_con is not None}, "
+            f"write_con={DuckDBPool._write_con is not None}; "
+            f"з'єднання {type(con).__name__} -> {type(getattr(con, 'con', None)).__name__}, "
+            f"read_only={getattr(con, 'read_only', None)}"
+        )
     finally:
         con.close()
 

@@ -1,7 +1,6 @@
 from itertools import islice
 import json
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # Гарантуємо правильні шляхи
@@ -13,23 +12,79 @@ from src.scraper.projects_scraper import fetch_hackathon_projects, extract_subdo
 from src.scraper.project_detail_scraper import scrape_project_detail
 from src.scraper.github_scraper import get_github_metrics
 from src.scraper.period_parser import parse_submission_period_detailed
+from src.scraper.url_normalizer import entity_id, normalize_url
 from src.analyzer.award_classifier import classify_award
 from src.db import get_connection, init_db
 
 STOP_WORDS = ["student", "university", "high school", "internal", "closed"]
 
+# ── Колонки `projects` для `ON CONFLICT (id) DO UPDATE` (етап 21 PLAN_64) ──
+#
+# БАЗОВІ: приходять зі сторінки СПИСКУ, завжди достовірні → оновлюємо завжди.
+_PROJECT_BASE_COLS = (
+    "hackathon_id", "title", "description", "likes", "project_url",
+)
+# ЗБАГАЧЕННЯ: приходять зі сторінки ДЕТАЛЕЙ і з GitHub. Під час збою мережі
+# `scrape_project_detail` повертає `{}` — тоді ці значення були б порожні, і
+# повторний прогін ЗМІВ би відомі дані на невідомі. Тому оновлюємо їх ЛИШЕ
+# коли деталь реально завантажилась. Це те саме правило «невідомо ≠ нуль»
+# (етап 19), тільки на записі.
+_PROJECT_ENRICH_COLS = (
+    "tech_tags", "team_size", "github_url", "demo_url",
+    "is_winner", "prize_track", "award_type",      # трійка мітки — лише разом,
+    "readme_length", "commit_count_48h",           # щоб is_winner/prize_track/award_type
+)                                                   # не розійшлися між собою
+
+_PROJECT_INSERT_COLS = (
+    "id", "hackathon_id", "title", "description", "tech_tags",
+    "team_size", "likes", "github_url", "demo_url", "is_winner",
+    "prize_track", "award_type", "win_score", "readme_length",
+    "commit_count_48h", "project_url", "scraped_at",
+)
+
+
+def _project_upsert_sql(detail_ok: bool) -> str:
+    """`INSERT ... ON CONFLICT (id) DO UPDATE` для проєктів.
+
+    Дві версії — не дві копії коду: ті самі колонки INSERT, різний набір
+    оновлень. `detail_ok=False` означає «сторінку деталей не вдалося
+    завантажити» (не «даних немає»), тож збагачення лишається як є.
+    """
+    update_cols = _PROJECT_BASE_COLS + (_PROJECT_ENRICH_COLS if detail_ok else ())
+    assignments = ", ".join(f"{c} = excluded.{c}" for c in update_cols)
+    placeholders = ", ".join(["?"] * (len(_PROJECT_INSERT_COLS) - 1)) + ", current_timestamp"
+    # `now()`, а НЕ `current_timestamp`: у `DO UPDATE SET` DuckDB трактує
+    # `current_timestamp` як ім'я колонки і падає з Binder Error.
+    return f"""
+        INSERT INTO projects ({", ".join(_PROJECT_INSERT_COLS)})
+        VALUES ({placeholders})
+        ON CONFLICT (id) DO UPDATE SET {assignments}, scraped_at = now()
+    """
+
+
+# Готові запити: будуємо один раз, а не на кожен проєкт
+_PROJECT_UPSERT = {True: _project_upsert_sql(True), False: _project_upsert_sql(False)}
+
+
 def _process_single_project(p: dict, h_id: str) -> dict:
     """Функція для паралельного виконання (Worker Task). Збирає деталі 1 проекту."""
-    p_url = p.get("project_url", "")
-    p_id = str(uuid.uuid5(uuid.NAMESPACE_URL, p_url if p_url else p.get("title", "") + h_id))
-    
+    p_url = normalize_url(p.get("project_url", "")) or ""
+    # Ключ обчислюється від НОРМАЛІЗОВАНОГО URL (етап 21): інакше той самий
+    # проєкт у двох написаннях дав би два id. `fallback` (назва + хакатон)
+    # лишається для проєктів без посилання, як і раніше.
+    p_id = entity_id(p_url, fallback=p.get("title", "") + h_id)
+
     pdetail = scrape_project_detail(p_url) if p_url else {}
+    # `{}` = збій мережі/парсингу. НЕ те саме, що «сторінка завантажилась,
+    # але поле порожнє»: у першому випадку ми НІЧОГО не знаємо про збагачення.
+    detail_ok = bool(pdetail)
+
     github_url = pdetail.get("github_url", "")
     github = get_github_metrics(github_url) if github_url else {}
-    
+
     tech_tags = pdetail.get("tech_tags") or p.get("tech_tags", [])
     is_winner = p.get("is_winner", False) or (pdetail.get("prize_track") is not None)
-    
+
     return {
         "id": p_id,
         "title": p.get("title", ""),
@@ -43,7 +98,8 @@ def _process_single_project(p: dict, h_id: str) -> dict:
         "prize_track": pdetail.get("prize_track"),
         "readme_length": github.get("readme_length", 0),
         "commit_count": github.get("commit_count_48h", 0),
-        "url": p_url
+        "url": p_url,
+        "detail_ok": detail_ok,
     }
 
 def run_full_ingestion(max_pages: int = 50):
@@ -59,28 +115,25 @@ def run_full_ingestion(max_pages: int = 50):
     logger.info(f"Отримано список із {len(hackathons_list)} хакатонів. Починаємо оркестрацію...")
     
     for idx, h in enumerate(hackathons_list, start=1):
-        h_url = h.get("url", "")
+        # Нормалізація ПЕРЕД ключем (етап 21 PLAN_64): інакше http/https,
+        # завершальний слеш або utm_* дали б інший uuid5 → замість оновлення
+        # дублікат.
+        h_url = normalize_url(h.get("url", ""))
         h_title = h.get("title", "")
-        
+
         if not h_url:
             continue
-            
+
         if any(word in h_title.lower() for word in STOP_WORDS):
             logger.info(f"[{idx}/{len(hackathons_list)}] 🚫 Відфільтровано: {h_title}")
             continue
-            
-        h_id = str(uuid.uuid5(uuid.NAMESPACE_URL, h_url))
-        
-        con = get_connection()
-        try:
-            exists = con.execute("SELECT id FROM hackathons WHERE id = ?", [h_id]).fetchone()
-        finally:
-            con.close()
-            
-        if exists:
-            logger.info(f"[{idx}/{len(hackathons_list)}] Пропущено (вже є в БД): {h_title}")
-            continue
-            
+
+        h_id = entity_id(h_url)
+
+        # Раніше тут був пропуск `if exists: continue` — «повторний скрейп
+        # блокувався»: другий прогін нічого не оновлював, а `scraped_at`
+        # залишався старим. Тепер `ON CONFLICT (id) DO UPDATE` робить запис
+        # ідемпотентним: однакова кількість рядків + свіжіші дані.
         logger.info(f"[{idx}/{len(hackathons_list)}] Збір даних: {h_title}...")
         
         try:
@@ -108,12 +161,38 @@ def run_full_ingestion(max_pages: int = 50):
             con = get_connection()
             try:
                 con.execute("BEGIN")
+                # Ідемпотентний запис (етап 21): `id` = uuid5(нормалізований url),
+                # тож повторний прогін потрапляє в цей самий конфлікт і ОНОВЛЮЄ
+                # рядок, а не дублює й не блокує. `id` не змінюється,
+                # `scraped_at` — оновлюється.
+                #
+                # Збагачення з детальної сторінки тут можна оновлювати
+                # безумовно: вище стоїть `if not sponsors: continue`, а
+                # порожній `sponsors` означає, що `scrape_hackathon_detail`
+                # повернув `{}` (збій) або на сторінку справді немає спонсорів.
+                # Тобто до цього INSERT ми потрапляємо лише з реально
+                # завантаженою сторінкою.
                 con.execute("""
                     INSERT INTO hackathons (
                         id, url, title, organizer, start_date, end_date, date_parse_ok,
                         prize_total, prize_amount, prize_currency, participant_count,
                         themes, sponsors, judging_criteria, scraped_at
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, current_timestamp)
+                    ON CONFLICT (id) DO UPDATE SET
+                        url = excluded.url,
+                        title = excluded.title,
+                        organizer = excluded.organizer,
+                        start_date = excluded.start_date,
+                        end_date = excluded.end_date,
+                        date_parse_ok = excluded.date_parse_ok,
+                        prize_total = excluded.prize_total,
+                        prize_amount = excluded.prize_amount,
+                        prize_currency = excluded.prize_currency,
+                        participant_count = excluded.participant_count,
+                        themes = excluded.themes,
+                        sponsors = excluded.sponsors,
+                        judging_criteria = excluded.judging_criteria,
+                        scraped_at = now()
                 """, [
                     h_id, h_url, h_title, h.get("organization_name"),
                     start_date, end_date, date_parse_ok,
@@ -140,25 +219,27 @@ def run_full_ingestion(max_pages: int = 50):
                         for future in as_completed(futures):
                             try:
                                 pd = future.result()
-                                con.execute("""
-                                    INSERT OR IGNORE INTO projects (
-                                        id, hackathon_id, title, description, tech_tags,
-                                        team_size, likes, github_url, demo_url, is_winner,
-                                        prize_track, award_type,
-                                        win_score, readme_length, commit_count_48h,
-                                        project_url, scraped_at
-                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, current_timestamp)
-                                """, [
-                                    pd["id"], h_id, pd["title"], pd["description"],
-                                    json.dumps(pd["tech_tags"]), pd["team_size"], pd["likes"],
-                                    pd["github_url"], pd["demo_url"], pd["is_winner"],
-                                    pd["prize_track"],
-                                    # Мітка обчислюється в момент запису (етап 20): бейдж
-                                    # треку != перемога. Правило — award_classifier.
-                                    classify_award(pd["prize_track"], pd["is_winner"]),
-                                    None, pd["readme_length"],
-                                    pd["commit_count"], pd["url"]
-                                ])
+                                # Ідемпотентний запис (етап 21): `INSERT OR IGNORE`
+                                # мовчки кидав повторний проєкт і НЕ оновлював
+                                # `scraped_at`; тепер `ON CONFLICT (id) DO UPDATE`
+                                # оновлює. Якщо сторінку деталей не вдалося
+                                # завантажити (`detail_ok=False`), збагачення
+                                # НЕ чіпається — збій мережі не змиває відомі
+                                # дані на порожні (правило «невідомо ≠ нуль»).
+                                con.execute(
+                                    _PROJECT_UPSERT[pd["detail_ok"]],
+                                    [
+                                        pd["id"], h_id, pd["title"], pd["description"],
+                                        json.dumps(pd["tech_tags"]), pd["team_size"], pd["likes"],
+                                        pd["github_url"], pd["demo_url"], pd["is_winner"],
+                                        pd["prize_track"],
+                                        # Мітка обчислюється в момент запису (етап 20):
+                                        # бейдж треку != перемога. Правило — award_classifier.
+                                        classify_award(pd["prize_track"], pd["is_winner"]),
+                                        None, pd["readme_length"],
+                                        pd["commit_count"], pd["url"]
+                                    ]
+                                )
                             except Exception as e:
                                 logger.error(f"Помилка в worker thread або записі БД: {e}")
                                 

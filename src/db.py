@@ -287,9 +287,15 @@ MIGRATIONS = [
     """
     ALTER TABLE features ADD COLUMN IF NOT EXISTS has_video BOOLEAN;
     UPDATE features SET has_video = FALSE WHERE has_video IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_projects_hackathon_id ON projects(hackathon_id);
-    CREATE INDEX IF NOT EXISTS idx_projects_is_winner ON projects(is_winner);
-    CREATE INDEX IF NOT EXISTS idx_projects_scraped_at ON projects(scraped_at);
+    -- Вторинні індекси `projects` ПРИБРАНО (міграція v6, етап 21 PLAN_64).
+    -- У цій збірці DuckDB 1.5.6 оновлення колонки, що входить в індекс,
+    -- падає з внутрішньою помилкою «Attempting to dereference an optional
+    -- pointer that is not set» і **інвалідизує все з'єднання** (виміряно:
+    -- `is_winner` / `scraped_at` / `hackathon_id` — крах, `title` / `likes` — ОК).
+    -- А `ON CONFLICT DO UPDATE` зобов'язаний оновлювати `scraped_at` (етап 21),
+    -- тому без зняття індексів ідемпотентний запис неможливий.
+    -- На 2519 рядках вторинний індекс у DuckDB (колоночному) не дає виграшу —
+    -- повний скан векторизований. Відкат: CREATE INDEX IF NOT EXISTS (див. v6).
     CREATE INDEX IF NOT EXISTS idx_features_project_id ON features(project_id);
     CREATE INDEX IF NOT EXISTS idx_predictions_hackathon_url ON predictions(hackathon_url);
     CREATE INDEX IF NOT EXISTS idx_feedback_prediction_id ON feedback(prediction_id);
@@ -345,6 +351,21 @@ MIGRATIONS = [
     # Значення: grand | track | participation | none.
     """
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS award_type VARCHAR;
+    """,
+    # v6: Зняття вторинних індексів `projects` (етап 21 PLAN_64).
+    # Чому: оновлення індексованої колонки падає в DuckDB 1.5.6 (див.
+    # коментар у v0), а ідемпотентний запис (`ON CONFLICT DO UPDATE`) зобов'язаний
+    # оновлювати `scraped_at`. Без цього етап 21 просто не реалізується.
+    # Це ЄДИНЕ відхилення від «відкат = міграція без зміни схеми»: змінюється
+    # лише набір індексів, не колонок. Відкат — так само міграція:
+    #   CREATE INDEX IF NOT EXISTS idx_projects_hackathon_id ON projects(hackathon_id);
+    #   CREATE INDEX IF NOT EXISTS idx_projects_is_winner ON projects(is_winner);
+    #   CREATE INDEX IF NOT EXISTS idx_projects_scraped_at ON projects(scraped_at);
+    # (ідемпотентні; на 2519 рядках вони не дають вимірюваного виграшу).
+    """
+    DROP INDEX IF EXISTS idx_projects_hackathon_id;
+    DROP INDEX IF EXISTS idx_projects_is_winner;
+    DROP INDEX IF EXISTS idx_projects_scraped_at;
     """,
 ]
 
@@ -435,6 +456,23 @@ def init_db():
                 con.execute(migration)
                 con.execute("INSERT INTO schema_version VALUES (?)", [i])
                 con.commit()
+
+        # Перевірка інваріантів ключів URL (етап 21 PLAN_64): `id` = uuid5(url),
+        # тож без нормалізації «той самий» хакатон у двох написаннях (http/https,
+        # завершальний слеш, utm_*) дав би два рядки. Тут ЛИШЕ перевірка —
+        # виправлення на місці неможливе (баг DuckDB 1.5.6: DELETE/UPDATE PK),
+        # деталі й відомий спосіб відновлення — у `verify_url_keys`.
+        from src.scraper.url_normalizer import verify_url_keys
+
+        url_check = verify_url_keys(con)
+        if all(v["ok"] for v in url_check.values()):
+            logger.info(
+                "🔗 URL-ключі OK: "
+                + ", ".join(
+                    f"{t} {v['rows']} рядків, 0 неканонічних/дублікатів"
+                    for t, v in url_check.items()
+                )
+            )
 
         # Бекфіл `award_type` після міграцій (етап 20 PLAN_64): правило живе
         # в Python (award_classifier), не в SQL — інакше довелося б дублювати.
