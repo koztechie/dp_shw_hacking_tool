@@ -49,14 +49,44 @@ logger = logger.patch(redact_secrets)
 
 SENTRY_PII_ENABLED = os.getenv("SENTRY_PII_ENABLED", "false").lower() == "true"
 
-# Ініціалізація Sentry з урахуванням антикрихких правок безпеки (No PII) та продуктивності
-if SETTINGS.sentry_dsn and "sentry.io" in SETTINGS.sentry_dsn:
+# ==========================================
+# Рівні та ротація (етап 16 PLAN_64)
+# ==========================================
+# DEBUG локально (DP_SHW_ENV=development), INFO у проді; явний LOG_LEVEL
+# має пріоритет. Ротація винесена в константи, щоб тест міг її перевірити
+# (гард від тихого повернення «росте без обмеження»).
+_VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
+
+
+def _resolve_log_level() -> str:
+    explicit = (os.getenv("LOG_LEVEL") or "").strip().upper()
+    if explicit in _VALID_LOG_LEVELS:
+        return explicit
+    if os.getenv("DP_SHW_ENV", "production").lower() == "development":
+        return "DEBUG"
+    return "INFO"
+
+
+LOG_LEVEL = _resolve_log_level()
+LOG_ROTATION = os.getenv("LOG_ROTATION", "5 MB")
+LOG_RETENTION = int(os.getenv("LOG_RETENTION", "5"))
+
+def _init_sentry(dsn: str) -> str:
+    """Ініціалізує Sentry. Повертає статус, щоб виклик ніколи не «мовчки» падав.
+
+    Статуси: 'ok' | 'disabled' (нема DSN) | 'invalid-dsn' | 'no-sdk' | 'error:…'
+    Виняток ніколи не поширюється назад — логування має продовжуватись.
+    """
+    if not dsn:
+        return "disabled"
+    if "sentry.io" not in dsn:
+        return "invalid-dsn"
     try:
         import sentry_sdk
         from sentry_sdk.integrations.loguru import LoguruIntegration
-        
+
         sentry_sdk.init(
-            dsn=SETTINGS.sentry_dsn,
+            dsn=dsn,
             integrations=[LoguruIntegration()],
             send_default_pii=SENTRY_PII_ENABLED,
             traces_sample_rate=0.1 if not SENTRY_PII_ENABLED else 1.0,  # Зменшуємо навантаження
@@ -64,9 +94,16 @@ if SETTINGS.sentry_dsn and "sentry.io" in SETTINGS.sentry_dsn:
             environment=os.getenv("DP_SHW_ENV", "local"),
             before_send=lambda event, hint: None if event.get("level") == "debug" else event
         )
-        logger.info(f"📡 Sentry SDK успішно ініціалізовано (PII Protected={not SENTRY_PII_ENABLED}).")
+        return "ok"
     except ImportError:
-        logger.warning("⚠️ sentry_sdk не встановлено, логування помилок у Sentry вимкнено.")
+        return "no-sdk"
+    except Exception as e:
+        return f"error:{type(e).__name__}: {e}"
+
+
+# Ініціалізація Sentry ВИКЛИКАЄТЬСЯ НИЖЧЕ — після налаштування сінків,
+# інакше її статусний рядок потрапляв би лише в консоль і зникав разом із
+# дефолтним хендлером `logger.remove()` (етап 16 PLAN_64). Див. `_init_sentry`.
 
 # Конфігурація логера
 LOG_PATH = SETTINGS.log_path
@@ -82,15 +119,15 @@ logger.add(
         "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
         "<level>{message}</level>"
     ),
-    level="INFO"
+    level=LOG_LEVEL
 )
 
 logger.add(
     str(LOG_PATH),
     format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level:<8} | {name}:{function}:{line} - {message}",
-    level="INFO",
-    rotation="5 MB",
-    retention=5,
+    level=LOG_LEVEL,
+    rotation=LOG_ROTATION,
+    retention=LOG_RETENTION,
     compression="zip",
     encoding="utf-8",
     backtrace=False,
@@ -103,13 +140,27 @@ logger.add(
     str(LOG_PATH.parent / "errors.log"),
     format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level:<8} | {name}:{function}:{line} - {message}",
     level="ERROR",
-    rotation="5 MB",
-    retention=5,
+    rotation=LOG_ROTATION,
+    retention=LOG_RETENTION,
     compression="zip",
     encoding="utf-8",
     backtrace=False,
     diagnose=False,
     enqueue=True
 )
+
+# Ініціалізація Sentry (ПІСЛЯ сінків — щоб статус писався у файли логів).
+# Кожен статус має ЯВНИЙ рядок — без тихих відмов (етап 16 PLAN_64).
+_sentry_status = _init_sentry(SETTINGS.sentry_dsn)
+if _sentry_status == "ok":
+    logger.info(f"📡 Sentry SDK успішно ініціалізовано (PII Protected={not SENTRY_PII_ENABLED}).")
+elif _sentry_status == "disabled":
+    logger.info("ℹ️ Sentry вимкнено (SENTRY_DSN порожній): помилки лишаються тільки в логах.")
+elif _sentry_status == "invalid-dsn":
+    logger.warning("⚠️ SENTRY_DSN задано, але не схожий на sentry.io — Sentry НЕ увімкнено. Перевірте DSN.")
+elif _sentry_status == "no-sdk":
+    logger.warning("⚠️ sentry_sdk не встановлено, логування помилок у Sentry вимкнено.")
+else:  # error:…
+    logger.error(f"❌ {_sentry_status} — працюємо без Sentry, логування продовжується.")
 
 logger.info("✅ Logger ініціалізовано з ротацією та cleanup")

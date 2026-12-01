@@ -15,6 +15,10 @@ ALLOWED_EXTRA = {
     "ENV",
     "MIMO_API_KEY_ENCRYPTED",
     "OPENROUTER_API_KEY_ENCRYPTED",
+    # Логи (етап 16 PLAN_64)
+    "LOG_LEVEL",
+    "LOG_ROTATION",
+    "LOG_RETENTION",
 }
 
 

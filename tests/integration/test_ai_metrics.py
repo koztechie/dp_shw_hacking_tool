@@ -192,6 +192,22 @@ def test_record_ai_call_writes_row():
         schema_ok=True, first_pass=True,
     )
     rows = _rows()
+    if not rows:
+        # Діагностика рідкісного флакі (1 з ~5 повних прогонів): показуємо,
+        # КУДИ подівся рядок, замість таємничого "0 == 1" (етап 16 PLAN_64).
+        import duckdb
+
+        from config.settings import SETTINGS
+
+        con = duckdb.connect(str(SETTINGS.db_path), read_only=True)
+        try:
+            direct = con.execute("SELECT COUNT(*) FROM ai_calls").fetchone()[0]
+        finally:
+            con.close()
+        pytest.fail(
+            f"INSERT не видно у прямому читанні: db_path={SETTINGS.db_path}, "
+            f"ai_calls={direct}, очікував 1"
+        )
     assert len(rows) == 1
     task, provider, model, status, latency, schema_ok, first_pass, _error = rows[0]
     assert (task, provider, status) == ("idea_generation", "mimo", "ok")
