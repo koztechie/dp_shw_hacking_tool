@@ -254,12 +254,14 @@ def test_failed_call_recorded_as_error(fake_openai):
     generate_json_with_failover("prompt", schema_name="judge_evaluation")
 
     rows = _rows()
-    # Рівень mimo зафіксував збій, каскад пішов далі (offline) — обидва виміряні
+    # Рівень mimo зафіксував збій і каскад пішов далі.
+    # Скільки саме рівнів спробувало — залежить від середовища (у CI заданий
+    # OPENROUTER_API_KEY, локально — ні), тож не рахуємо їх, а перевіряємо
+    # наявність: збій на mimo ОБОВ'ЯЗКОВИЙ, офлайн — кінцева підлога.
     errors = [r for r in rows if r[3] == "error"]
-    assert len(errors) == 1, rows
-    assert errors[0][1] == "mimo"
-    assert "boom" in (errors[0][7] or "")
-    assert any(r[1] == "offline" for r in rows), rows
+    assert errors, rows
+    assert any(r[1] == "mimo" and "boom" in (r[7] or "") for r in errors), rows
+    assert any(r[1] == "offline" and r[3] == "fallback" for r in rows), rows
 
 
 # ── 3. Агрегація для /metrics ──────────────────────────────────────────
