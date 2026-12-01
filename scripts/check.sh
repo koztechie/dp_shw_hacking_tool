@@ -95,7 +95,10 @@ echo "════════ DP_SHW check.sh — $(date '+%Y-%m-%d %H:%M:%S') 
 run_step "1. Середовище"        ./scripts/check_env.sh
 run_step "2. Імпорти застосунку" ./venv/bin/python -c "import src.api.main; print('src.api.main OK')"
 run_step "3. Лінт (ruff)"       ./venv/bin/ruff check src tests
-run_step "4. Тести + покриття"  ./venv/bin/python -m pytest -q -p no:cacheprovider
+# Етап 22 PLAN_64: гейт ОФЛАЙН — `-m "not requires_api"` виключає тести,
+# які чіпають живий Devpost (див. tests/integration/test_live_markup.py).
+# Живий детектор зміни розмітки запускається окремо: pytest -m requires_api
+run_step "4. Тести + покриття"  ./venv/bin/python -m pytest -q -p no:cacheprovider -m "not requires_api"
 run_step "5. Smoke /health"     smoke_health
 
 echo "══════════════════ ПІДСУМОК ══════════════════"

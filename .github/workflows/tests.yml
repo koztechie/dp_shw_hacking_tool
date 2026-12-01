@@ -117,9 +117,12 @@ jobs:
           # колапс резолву. torch уже встановлено вище, тому PyPI вистачає.
           uv pip install --python venv/bin/python -r requirements.lock.txt
 
-      # Той самий наказ, що й локально: gate --cov-fail-under=74 з pytest.ini
+      # Той самий наказ, що й локально: gate --cov-fail-under=74 з pytest.ini.
+      # Етап 22 PLAN_64: `-m "not requires_api"` — CI офлайн і відтворюваний;
+      # тести на живий Devpost (детектор зміни розмітки) запускаються локально
+      # командою `pytest -m requires_api` і не блокують гейт через сторонній сервіс.
       - name: Full suite with coverage
-        run: ./venv/bin/python -m pytest -p no:cacheprovider --cov-report=html
+        run: ./venv/bin/python -m pytest -p no:cacheprovider --cov-report=html -m "not requires_api"
 
       # ③ Артефакт coverage-звіту (htmlcov/index.html)
       - name: Upload coverage report

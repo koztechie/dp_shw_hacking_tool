@@ -103,5 +103,59 @@ def parse_prize(raw) -> dict:
     if value <= 0:
         return {"amount": None, "currency": None}
 
+    # ГАРД від лічильників (етап 22 PLAN_64): «1 non-cash prize» /
+    # «4 non-cash prizes» — це КІЛЬКІСТЬ призів, а не сума. На живому Devpost
+    # саме так і виглядає сторінка без грошового фонду. Без цього гарда
+    # `prize_amount` ставав би рівним 1 або 4 — отруєна ознака, і це
+    # «невідомо ≠ нуль»: суми немає, отже None.
+    #
+    # Приймаємо голе число лише за наявності ознаки грошей: валюти,
+    # роздільника тисяч/десяткових або суфікса масштабу. Наявні фікстури
+    # етапа 19 ($10,000 / 1.5M / 5k / 2 000 / 10,5 / USD 5,000) — усі
+    # проходять, бо містять одну з цих ознак.
+    has_money_signal = bool(currency) or bool(match.group("suffix")) or bool(
+        re.search(r"[,\s\u00a0.]", match.group("num"))
+    )
+    if not has_money_signal:
+        return {"amount": None, "currency": None}
+
     # Цілі числа зберігаємо як int (10000.0 -> 10000)
     return {"amount": int(value) if float(value).is_integer() else value, "currency": currency}
+
+
+# Спільний ланцюжок фолбеків для ДВОХ парсерів хакатону
+# (`hackathon_detail_scraper` і `analyzer/hackathon_parser`). Раніше він був
+# продубльований, і через це `.prize-amount` лишався мертвим в одному місці
+# довше, ніж в іншому. Порядок: старий селектор ПЕРШИМ — поведінка на старій
+# розмітці (і в наявних тестах) не змінюється.
+#
+# Живий Devpost (етап 22, виміряно на golden-фікстурах):
+#   `.prize-amount`  -> 0 збігів із 3 сторінок (МЕРТВИЙ)
+#   `#prizes-overview` -> «$ 100,000 in prizes» або «1 non-cash prize»
+def find_prize_text(soup) -> str | None:
+    """raw-текст призового фонду або `None` (невідомо — не вигадуємо).
+
+    `get_text(" ", ...)` з РОЗДІЛЯЧЕМ: без нього сусідні текстові вузли
+    склеюються (`'$100,000in prizes'`), і тоді `parse_prize` бачить голе
+    `100` замість `100,000` — хибна сума. Це теж саме правило
+    «невідомо ≠ нуль», тільки для точності, а не для наявності.
+    """
+    el = soup.select_one(".prize-amount")            # стара розмітка (етап 11)
+    if el:
+        return el.get_text(" ", strip=True)
+
+    el = soup.select_one("#prizes-overview")         # живий Devpost
+    if el:
+        return el.get_text(" ", strip=True)
+
+    el = soup.select_one("a.prizes-link")             # фолбек етапу 11
+    if el:
+        raw = el.get_text(" ", strip=True)
+        match = re.search(r"\$\s*[0-9,]+", raw)
+        return match.group(0) if match else raw
+
+    el = soup.select_one("[data-currency-value]")     # останній фолбек
+    if el:
+        return f"${el.get_text(' ', strip=True)}"
+
+    return None
