@@ -52,7 +52,19 @@ def run_batch_feature_extraction(incremental: bool = True):
                 if projects_df.empty:
                     continue
 
-                projects_df = projects_df.head(100)
+                # ЛІМІТ `head(100)` ПРИБРАНО (етап 23 PLAN_64): він обрізав
+                # великі хакатони, і в результаті `features` мала лише
+                # 1584 із 3296 проєктів — штучна стеля, а не захист.
+                # Виміряно: рівно 6 хакатонів із понад 100 проєктами давали
+                # всі 1712 пропусків (H0 741, Slack 514, OpenAI 500, …).
+                #
+                # ЧОМОБЕЗПЕЧНО: головні витрати — ембеддинги (MiniLM, батчами)
+                # і косинусна схожість, яка йде батчем по 50 рядків
+                # (`50 × 741 ≈ 37К чисел`), тобто не квадрат усієї вибірки.
+                # Перед кодуванням уже стоїть `memory_guard.check_memory()`.
+                # Побічний ефект — покращення: `total_projects` стає
+                # справжньою кількістю, тож `competition_density` для великих
+                # хакатонів більше не рахується від хибного знаменника 100.
                 projects_df = safe_nan_to_none(projects_df)
                 descriptions = [str(d) if d else "empty project" for d in projects_df["description"].tolist()]
 
