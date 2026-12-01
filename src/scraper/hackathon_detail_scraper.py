@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 
 from src.logger import logger
 from src.scraper.http_client import safe_get
+from src.scraper.prize_parser import parse_prize
 
 def scrape_hackathon_detail(url: str) -> dict:
     """Парсить деталі хакатону для фонової бази даних."""
@@ -21,9 +22,11 @@ def scrape_hackathon_detail(url: str) -> dict:
     try:
         soup = BeautifulSoup(response.text, "lxml")
 
-        # 1. Призовий фонд
+        # 1. Призовий фонд: raw-текст + число/валюта (етап 19 PLAN_64).
+        # Невідомо -> NULL, а НЕ 'Unknown' (правило «невідомо ≠ нуль»).
         prize_el = soup.select_one(".prize-amount")
-        prize = prize_el.get_text(strip=True) if prize_el else "Unknown"
+        prize = prize_el.get_text(strip=True) if prize_el else None
+        parsed_prize = parse_prize(prize)
 
         # 2. Теми
         themes = [t.get_text(strip=True) for t in soup.select(".theme-label")]
@@ -51,12 +54,13 @@ def scrape_hackathon_detail(url: str) -> dict:
         criteria_el = soup.select_one("#judging-criteria")
         criteria = criteria_el.get_text(separator=" ", strip=True) if criteria_el else ""
 
-        # 5. Кількість учасників
+        # 5. Кількість учасників: 0 більше НЕ означає «немає даних»
+        # (0 = реальне «нема учасників», а це хибна ознака) — відсутність -> NULL.
         participants_el = soup.select_one(".participants-count")
-        participants = 0
+        participants = None
         if participants_el:
             clean_digits = re.sub(r"\D", "", participants_el.get_text(strip=True))
-            participants = int(clean_digits) if clean_digits else 0
+            participants = int(clean_digits) if clean_digits else None
 
         # 6. Обмеження участі (Eligibility)
         invite_only = False
@@ -89,6 +93,8 @@ def scrape_hackathon_detail(url: str) -> dict:
         return {
             "url": url,
             "prize_total": prize,
+            "prize_amount": parsed_prize["amount"],
+            "prize_currency": parsed_prize["currency"],
             "themes": themes,
             "sponsors": sponsors,
             "judging_criteria": criteria,

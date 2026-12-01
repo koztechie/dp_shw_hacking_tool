@@ -19,86 +19,20 @@ def test_data_dir():
 
 @pytest.fixture(scope="session")
 def test_db(test_data_dir):
-    """АНТИКРИХКІСТЬ: Ізольована тестова БД."""
+    """АНТИКРИХКІСТЬ: Ізольована тестова БД зі СХЕМОЮ, ІДЕНТИЧНОЮ продакшен-ській.
+
+    Етап 19 PLAN_64: раніше тут були РУЧНІ CREATE, які розійшлися з
+    `src/db.py` (у тестовій таблиці hackathons не було participant_count →
+    міграція v4 падала з BinderException). Тепер єдине джерело правди
+    схеми — MIGRATIONS; `schema_version` створюємо окремо, бо він живе
+    поза списком міграцій (див. init_db).
+    """
     db_path = test_data_dir / "test.duckdb"
     con = duckdb.connect(str(db_path))
-    
-    # Створюємо тестову схему
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS hackathons (
-            id VARCHAR PRIMARY KEY,
-            title VARCHAR,
-            url VARCHAR,
-            start_date TIMESTAMP,
-            end_date TIMESTAMP,
-            prize_total VARCHAR,
-            scraped_at TIMESTAMP DEFAULT current_timestamp
-        )
-    """)
-    
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS projects (
-            id VARCHAR PRIMARY KEY,
-            hackathon_id VARCHAR,
-            title VARCHAR,
-            description TEXT,
-            is_winner BOOLEAN DEFAULT FALSE,
-            likes INTEGER DEFAULT 0,
-            scraped_at TIMESTAMP DEFAULT current_timestamp
-        )
-    """)
-    
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS features (
-            project_id VARCHAR PRIMARY KEY,
-            description_length INTEGER,
-            tech_count INTEGER,
-            uses_sponsor_tech BOOLEAN,
-            has_video_demo BOOLEAN,
-            has_github BOOLEAN
-        )
-    """)
-    
-    # Додано для сумісності з API health check та інтеграційними тестами
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS predictions (
-            id VARCHAR PRIMARY KEY,
-            hackathon_url VARCHAR,
-            generated_at TIMESTAMP DEFAULT current_timestamp,
-            idea_1_title VARCHAR,
-            idea_1_description VARCHAR,
-            idea_1_score FLOAT,
-            idea_2_title VARCHAR,
-            idea_2_description VARCHAR,
-            idea_2_score FLOAT,
-            idea_3_title VARCHAR,
-            idea_3_description VARCHAR,
-            idea_3_score FLOAT,
-            selected_idea INTEGER,
-            techspec VARCHAR
-        )
-    """)
 
-    con.execute("""
-        CREATE SEQUENCE IF NOT EXISTS audit_log_id_seq START 1;
-        CREATE TABLE IF NOT EXISTS audit_log (
-            id INTEGER PRIMARY KEY DEFAULT nextval('audit_log_id_seq'),
-            timestamp TIMESTAMP DEFAULT current_timestamp,
-            user_ip VARCHAR,
-            endpoint VARCHAR,
-            method VARCHAR,
-            status_code INTEGER,
-            details VARCHAR
-        )
-    """)
-
-    # Етап 12 PLAN_64: тестова схема має містити ВСІ таблиці з продакшену.
-    # Ручні CREATE вище не створювали feedback/prompts/experiments, через що
-    # інтеграційні тести падали з "Table with name feedback does not exist".
-    # Виконуємо ті самі MIGRATIONS (CREATE ... IF NOT EXISTS — ідемпотентно),
-    # щоб джерело правди схеми було одне: src/db.py.
     from src.db import MIGRATIONS
 
+    con.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
     for migration in MIGRATIONS:
         con.execute(migration)
 

@@ -110,13 +110,16 @@ def run_full_ingestion(max_pages: int = 50):
                 con.execute("""
                     INSERT INTO hackathons (
                         id, url, title, organizer, start_date, end_date, date_parse_ok,
-                        prize_total, participant_count, themes, sponsors,
-                        judging_criteria, scraped_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, current_timestamp)
+                        prize_total, prize_amount, prize_currency, participant_count,
+                        themes, sponsors, judging_criteria, scraped_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, current_timestamp)
                 """, [
                     h_id, h_url, h_title, h.get("organization_name"),
                     start_date, end_date, date_parse_ok,
-                    detail.get("prize_total"), detail.get("participant_count", 0),
+                    detail.get("prize_total"), detail.get("prize_amount"),
+                    detail.get("prize_currency"),
+                    # 0 більше НЕ використовуємо як «немає даних» — це NULL
+                    detail.get("participant_count"),
                     json.dumps(detail.get("themes", [])), json.dumps(sponsors),
                     detail.get("judging_criteria", "")
                 ])

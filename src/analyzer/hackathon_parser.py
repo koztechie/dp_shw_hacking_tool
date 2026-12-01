@@ -8,6 +8,7 @@ from bs4 import BeautifulSoup
 
 from src.logger import logger
 from src.scraper.http_client import safe_get
+from src.scraper.prize_parser import parse_prize
 
 def _extract_data_from_soup(soup: BeautifulSoup, url: str) -> dict:
     """Базова функція вилучення даних з DOM-дерева."""
@@ -16,8 +17,9 @@ def _extract_data_from_soup(soup: BeautifulSoup, url: str) -> dict:
     title_el = soup.select_one("h1")
     title = title_el.get_text(strip=True) if title_el else "Unknown"
 
-    # 2. Призовий фонд (Багатошаровий фолбек з Етапу 11)
-    prize = "Unknown"
+    # 2. Призовий фонд (Багатошаровий фолбек з Етапу 11).
+    # Невідомо -> NULL, а НЕ 'Unknown' (етап 19 PLAN_64: «невідомо ≠ нуль»).
+    prize = None
     prize_el = soup.select_one(".prize-amount")
     if prize_el:
         prize = prize_el.get_text(strip=True)
@@ -31,6 +33,8 @@ def _extract_data_from_soup(soup: BeautifulSoup, url: str) -> dict:
             currency_val = soup.select_one("[data-currency-value]")
             if currency_val:
                 prize = f"${currency_val.get_text(strip=True)}"
+
+    parsed_prize = parse_prize(prize)
 
     # 3. Теми
     themes = [t.get_text(strip=True) for t in soup.select(".theme-label")]
@@ -108,6 +112,8 @@ def _extract_data_from_soup(soup: BeautifulSoup, url: str) -> dict:
         "url": url,
         "title": title,
         "prize_total": prize,
+        "prize_amount": parsed_prize["amount"],
+        "prize_currency": parsed_prize["currency"],
         "themes": themes,
         "sponsors": sponsors,
         "judging_criteria": criteria,

@@ -110,8 +110,9 @@ def extract_features(
     video_platforms = ["youtube.com", "youtu.be", "vimeo.com", "loom.com"]
     has_video_demo = any(vid in desc or vid in demo_url for vid in video_platforms)
 
-    # 5. Призовий фонд (число)
-    prize_str = str(hackathon.get("prize_total", "0"))
+    # 5. Призовий фонд (число). None (невідомо) -> 0 у ЧИСЛОВІЙ ознаці:
+    # це окремо від «нуль призів» — raw-текст у такому разі NULL (етап 19).
+    prize_str = str(hackathon.get("prize_total") or "0")
     prize_digits = re.sub(r"\D", "", prize_str)
     prize_numeric = int(prize_digits) if prize_digits else 0
 
