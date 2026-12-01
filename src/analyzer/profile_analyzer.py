@@ -48,7 +48,8 @@ def analyze_hackathon_profile(hackathon_data: dict, osint: dict, banner_bytes: b
         return {
             "themes": hackathon_data.get("themes", ["Open Ended"]),
             "participant_count": int(hackathon_data.get("participant_count") or 100),
-            "prize_total": hackathon_data.get("prize_total", "Unknown"),
+            # NULL (невідомо) -> зрозумілий текст для промпту, а не сентинсель 'Unknown'
+            "prize_total": hackathon_data.get("prize_total") or "not specified",
             "judging_criteria": hackathon_data.get("judging_criteria", "Standard"),
             "sponsors": hackathon_data.get("sponsors", []),
         }

@@ -240,7 +240,8 @@ class TestProfileAnalyzer:
             result = analyze_hackathon_profile({}, {})
         assert result["themes"] == ["Open Ended"]
         assert result["participant_count"] == 100
-        assert result["prize_total"] == "Unknown"
+        # Етап 19: сентинсель 'Unknown' прибрано — невідоме стає зрозумілим текстом
+        assert result["prize_total"] == "not specified"
         assert result["judging_criteria"] == "Standard"
         assert result["sponsors"] == []
 

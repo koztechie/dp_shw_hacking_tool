@@ -325,6 +325,16 @@ MIGRATIONS = [
     """
     ALTER TABLE hackathons ADD COLUMN IF NOT EXISTS date_parse_ok BOOLEAN;
     """,
+    # v4: Числовий призовий фонд і чесні NULL (етап 19 PLAN_64, факт F7).
+    # prize_total лишається raw-текстом (для показу), число і валюта — окремо.
+    # Дані: 'Unknown' -> NULL, а історичне participant_count=0 -> NULL, бо 0
+    # означав «даних немає», а не «нуль учасників» (невідомо ≠ нуль).
+    """
+    ALTER TABLE hackathons ADD COLUMN IF NOT EXISTS prize_amount DOUBLE;
+    ALTER TABLE hackathons ADD COLUMN IF NOT EXISTS prize_currency VARCHAR;
+    UPDATE hackathons SET prize_total = NULL WHERE prize_total = 'Unknown';
+    UPDATE hackathons SET participant_count = NULL WHERE participant_count = 0;
+    """,
 ]
 
 def reset_training_tables(con) -> dict:

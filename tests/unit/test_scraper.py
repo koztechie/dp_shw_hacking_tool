@@ -369,3 +369,77 @@ class TestScraperSuite:
         # Переконуємося, що були виконані INSERT запити
         assert mock_conn.execute.call_count >= 3
         mock_conn.commit.assert_called_once()
+
+
+class TestPrizeAndParticipantsOnRealPages:
+    """5 реальних розміток сторінок хакатонів (етап 19 PLAN_64, факт F7).
+
+    Головне правило: **невідомо ≠ нуль**. Відсутність призу або учасників ->
+    NULL, а не 'Unknown' і не 0 (0 = реальне «нуль учасників» — хибна ознака).
+    """
+
+    @patch("src.scraper.hackathon_detail_scraper.safe_get")
+    def test_page_1_prize_amount_and_participants(self, mock_safe_get):
+        """Сторінка 1: типовий Devpost — .prize-amount + .participants-count."""
+        mock_safe_get.return_value = MagicMock(text="""
+            <div class="prize-amount">$10,000</div>
+            <div class="participants-count">123 participants</div>
+        """)
+        result = scrape_hackathon_detail("https://a.devpost.com")
+        assert result["prize_total"] == "$10,000"
+        assert result["prize_amount"] == 10000
+        assert result["prize_currency"] == "USD"
+        assert result["participant_count"] == 123
+
+    @patch("src.scraper.hackathon_detail_scraper.safe_get")
+    def test_page_2_missing_prize_and_participants_are_null(self, mock_safe_get):
+        """Сторінка 2: даних немає -> NULL, а НЕ 'Unknown' / 0."""
+        mock_safe_get.return_value = MagicMock(text="<html><body><h1>X</h1></body></html>")
+        result = scrape_hackathon_detail("https://b.devpost.com")
+        assert result["prize_total"] is None
+        assert result["prize_amount"] is None
+        assert result["participant_count"] is None, "відсутні учасники мають бути NULL, а не 0"
+
+    @patch("src.scraper.hackathon_detail_scraper.safe_get")
+    def test_page_3_euro_prize_and_formatted_participants(self, mock_safe_get):
+        """Сторінка 3: євро та учасники з роздільником тисяч."""
+        mock_safe_get.return_value = MagicMock(text="""
+            <div class="prize-amount">€25,000</div>
+            <div class="participants-count">1,500 participants</div>
+        """)
+        result = scrape_hackathon_detail("https://c.devpost.com")
+        assert result["prize_total"] == "€25,000"
+        assert result["prize_amount"] == 25000
+        assert result["prize_currency"] == "EUR"
+        assert result["participant_count"] == 1500
+
+    def test_page_4_prizes_link_fallback(self):
+        """Сторінка 4: приз у a.prizes-link (фолбек аналізатора сторінки)."""
+        from src.analyzer.hackathon_parser import parse_hackathon_from_html
+
+        data = parse_hackathon_from_html(
+            '<html><body><h1>Y</h1>'
+            '<a class="prizes-link" href="/prizes">Prizes worth $5,000</a>'
+            "</body></html>"
+        )
+        assert data["prize_total"] == "$5,000"
+        assert data["prize_amount"] == 5000
+        assert data["prize_currency"] == "USD"
+
+    def test_page_5_currency_attribute_fallback(self):
+        """Сторінка 5: приз у data-currency-value (третій фолбек)."""
+        from src.analyzer.hackathon_parser import parse_hackathon_from_html
+
+        data = parse_hackathon_from_html(
+            '<html><body><h1>Z</h1><span data-currency-value="2000">2000</span></body></html>'
+        )
+        assert data["prize_total"] == "$2000"
+        assert data["prize_amount"] == 2000
+        assert data["prize_currency"] == "USD"
+
+    @patch("src.scraper.hackathon_detail_scraper.safe_get")
+    def test_page_6_scale_suffix(self, mock_safe_get):
+        """Сторінка 6 (бонус): масштабований запис 1.5M -> 1500000."""
+        mock_safe_get.return_value = MagicMock(text='<div class="prize-amount">1.5M</div>')
+        result = scrape_hackathon_detail("https://d.devpost.com")
+        assert result["prize_amount"] == 1500000

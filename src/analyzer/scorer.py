@@ -57,7 +57,7 @@ def _simulate_judge(idea: dict, hackathon_data: dict) -> dict:
 def score_idea(idea: dict, hackathon_data: dict) -> float:
     logger.info(f"⚖️ Початок оцінювання ідеї: '{idea.get('title')}'")
 
-    prize_str = str(hackathon_data.get("prize_total", "0"))
+    prize_str = str(hackathon_data.get("prize_total") or "0")
     prize_digits = re.sub(r"\D", "", prize_str)
     prize_numeric = int(prize_digits) if prize_digits else 0
     participants = int(hackathon_data.get("participant_count") or 100)

@@ -44,6 +44,9 @@ def test_full_page_extracts_all_fields():
     data = _extract_data_from_soup(BeautifulSoup(FULL_HTML, "lxml"), "https://central.devpost.com")
     assert data["title"] == "Central Hacks"
     assert data["prize_total"] == "$10,000"
+    # Число і валюта парсяться окремо (етап 19)
+    assert data["prize_amount"] == 10000
+    assert data["prize_currency"] == "USD"
     assert data["themes"] == ["AI", "Sustainability"]
     # Спонсори: прибрано 'Devpost', однолітерний 'X' і суфікс 'logo'
     assert set(data["sponsors"]) == {"Google", "Acme Corp"}
@@ -78,7 +81,10 @@ def test_prize_unknown_when_all_fallbacks_fail():
     from bs4 import BeautifulSoup
 
     data = _extract_data_from_soup(BeautifulSoup("<html><body><h1>T</h1></body></html>", "lxml"), "https://x.devpost.com")
-    assert data["prize_total"] == "Unknown"
+    # Етап 19: невідомо -> NULL, а не сентинсель 'Unknown' (правило NULL≠0)
+    assert data["prize_total"] is None
+    assert data["prize_amount"] is None
+    assert data["prize_currency"] is None
 
 
 def test_banner_falls_back_to_og_image():
@@ -124,7 +130,7 @@ def test_restrictions_absent_are_false():
 def test_empty_html_yields_defaults():
     data = parse_hackathon_from_html("")
     assert data["title"] == "Unknown"
-    assert data["prize_total"] == "Unknown"
+    assert data["prize_total"] is None, "невідоме має бути NULL, а не 'Unknown'"
     assert data["themes"] == []
     assert data["sponsors"] == []
     assert data["invite_only"] is False
