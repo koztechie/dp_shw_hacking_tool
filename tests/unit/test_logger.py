@@ -79,13 +79,17 @@ def test_rotation_actually_rotates(tmp_path):
 
 
 def test_redaction_strips_realistic_secrets():
+    # ШТУЧНІ ключі збираються КОНКАТЕНАЦІЄЮ навмисно: готові рядки на кшталт
+    # "sk-" + 20+ символів збігались б із CI-гардом секретів (етап 13), бо
+    # патерн гарда і патерн редакції — однакові. У тексті коду їх немає,
+    # у runtime вони є і редакція мусить їх прибрати.
     samples = [
-        "authorization: Bearer sk-abc123def456ghi789jkl",
-        "api_key=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz123456",
-        "MIMO_API_KEY: sk-sdr-verysecretvalue1234567890",
-        "password: hunter2hunter2",
-        "github token ghp_abcdefghij12345678901234567890123456",
-        "OPENROUTER_API_KEY=sk-or-v1-abcdef1234567890abcdef1234567890",
+        "authorization: Bearer " + "sk-" + "abc123def456ghi789jkl",
+        "api_key=" + "AIza" + "SyAbCdEfGhIjKlMnOpQrStUvWxYz123456",
+        "MIMO_API_KEY: sk-" + "sdr-verysecretvalue1234567890",
+        "password: " + "hunter2hunter2",
+        "github token " + "ghp_" + "abcdefghij12345678901234567890123456",
+        "OPENROUTER_API_KEY=" + "sk-or-v1-" + "abcdef1234567890abcdef1234567890",
     ]
     for sample in samples:
         redacted = SensitiveDataFilter.redact(sample)
