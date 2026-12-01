@@ -31,8 +31,16 @@ class TestBackfill:
         mock_con.close.assert_called_once()
 
     @patch("src.scraper.backfill_db.get_connection")
-    def test_run_backfill_error(self, mock_db_conn):
-        """Перевірка обробки виключень та rollback у run_backfill."""
+    @patch("src.scraper.backfill_db.scrape_project_detail")
+    def test_run_backfill_error(self, mock_scrape, mock_db_conn):
+        """Перевірка обробки виключень та rollback у run_backfill.
+
+        Етап 13 PLAN_64: тест НЕ має ходити в мережу — раніше він викликав
+        справжній scrape_project_detail (у CI отримував 403 від devpost,
+        `pdetail` виявлявся порожнім, UPDATE не виконувався і rollback
+        не викликався -> хибне падіння саме в CI).
+        """
+        mock_scrape.return_value = {"prize_track": "Best AI Tool"}
         mock_con = MagicMock()
         mock_con.execute.return_value.fetchall.return_value = [
             ("p-001", "https://devpost.com/software/p-001")
