@@ -169,6 +169,11 @@ def backup_db():
         con.close()
 
 
+# ⚠️ КОНТРАКТ ДАНИХ: семантика кожної колонки (типи, NULL-допуски, робоча
+# дефініція «переможець», класифікація prize_track) описана в
+# **docs/DATA_CONTRACT.md**. Змінюєш DDL нижче — оновлюй контракт тим самим
+# комітом: tests/unit/test_data_contract.py звіряє колонки цих таблиць із
+# документом і падає, якщо вони розійшлися (етап 17 PLAN_64).
 MIGRATIONS = [
     # v0: Initial schema
     """
@@ -370,6 +375,10 @@ def _extract_create_table(ddl: str, table_name: str) -> str:
 def init_db():
     """
     Ініціалізує всі таблиці бази даних DuckDB та застосовує міграції.
+
+    Семантика колонок `hackathons`/`projects`/`features` — у
+    docs/DATA_CONTRACT.md (контракт синхронізується тестом
+    tests/unit/test_data_contract.py; етап 17 PLAN_64).
     """
     from src.utils import backup_database
 
