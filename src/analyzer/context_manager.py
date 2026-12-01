@@ -11,12 +11,21 @@ class ContextWindowManager:
     """
 
     # Ліміти для різних моделей (в токенах)
-    MODEL_LIMITS = {"mimo-v2.5-pro": 32000, "mimo-v2.5": 16000, "gpt-4-turbo": 128000, "claude-3-opus": 200000}
+    MODEL_LIMITS = {
+        "mimo-v2.6-flash": 32000,
+        "mimo-v2.6-pro": 32000,
+        "mimo-v2.6-pro-ultraspeed": 32000,
+        # Старі ID лишено для сумісності з наявними викликами/тестами
+        "mimo-v2.5-pro": 32000,
+        "mimo-v2.5": 16000,
+        "gpt-4-turbo": 128000,
+        "claude-3-opus": 200000,
+    }
 
     # Резерв для відповіді (30% від ліміту)
     RESPONSE_RESERVE_RATIO = 0.3
 
-    def __init__(self, model_name: str = "mimo-v2.5-pro"):
+    def __init__(self, model_name: str = "mimo-v2.6-flash"):
         self.model_name = model_name
         self.max_tokens = self.MODEL_LIMITS.get(model_name, 32000)
         self.max_prompt_tokens = int(self.max_tokens * (1 - self.RESPONSE_RESERVE_RATIO))

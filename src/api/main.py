@@ -431,6 +431,14 @@ async def metrics():
 
     with contextlib.suppress(Exception):
         MEMORY_USAGE.set(psutil.virtual_memory().percent)
+
+    # Метрики ШІ — з таблиці ai_calls, єдиного джерела правди (етап 15 PLAN_64):
+    # використання рівнів каскаду, % валідності JSON, p95/avg латентність.
+    from src.analyzer.ai_metrics import refresh_ai_metrics
+
+    with contextlib.suppress(Exception):
+        refresh_ai_metrics()
+
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
