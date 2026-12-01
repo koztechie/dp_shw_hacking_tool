@@ -75,3 +75,62 @@ def test_whitespace_is_normalised():
         "2024-04-05",
         "2024-06-06",
     )
+
+
+# ── Прапорець якості `ok` (етап 18 PLAN_64) ────────────────────────────
+# `ok=False` ЛИШЕ коли рядок дат був, але ми його не зрозуміли.
+# "Ongoing" / порожнє поле -> ok=True: дат немає, але це не наш дефект.
+
+from src.scraper.period_parser import parse_submission_period_detailed as detailed
+
+
+def test_detailed_ok_true_for_recognised_formats():
+    assert detailed("Apr 05 - Jun 06, 2024") == {
+        "start": "2024-04-05", "end": "2024-06-06", "ok": True,
+    }
+    assert detailed("2026-07-10 to 2026-07-11")["ok"] is True
+    assert detailed("Jan 15, 2024") == {"start": "2024-01-15", "end": "2024-01-15", "ok": True}
+    assert detailed("Dec 20 - Jan 05, 2025") == {
+        "start": "2024-12-20", "end": "2025-01-05", "ok": True,
+    }
+
+
+def test_detailed_ok_true_when_no_dates_in_source():
+    """Формат без дат (Ongoing) і порожнє поле — НЕ наш дефект."""
+    for raw in ("Ongoing", "ONGOING", "  ongoing  ", "", None, "   "):
+        result = detailed(raw)
+        assert result == {"start": None, "end": None, "ok": True}, (raw, result)
+
+
+def test_detailed_ok_false_when_string_not_understood():
+    """Сміття від зрізу, невідомий формат, невалідна дата -> ok=False."""
+    for raw in (
+        "Apr 05 - 0",           # різання [:10] (F6)
+        "- 06, 2024",           # різання [-10:] (F6)
+        "TBD",
+        "not a date",
+        "Apr 31 - May 01, 2026",   # 31 квітня не існує
+        "13 month - 14 month, 2026",
+    ):
+        result = detailed(raw)
+        assert result["ok"] is False, (raw, result)
+        assert result["start"] is None and result["end"] is None, (raw, result)
+
+
+def test_detailed_never_returns_junk_fragments():
+    """Головний інваріант: жодне значення не містить частин вихідного рядка."""
+    for raw in ("Apr 05 - 0", "- 06, 2024", "Apr 05 - Jun 06, 2024", "Ongoing"):
+        result = detailed(raw)
+        for value in (result["start"], result["end"]):
+            if value is not None:
+                assert " - " not in value
+                assert not value.startswith("-")
+                assert len(value) == 10
+
+
+def test_wrapper_matches_detailed():
+    """Сумісна обгортка повертає ті самі дати, що й detailed."""
+    for raw in ("Apr 05 - Jun 06, 2024", "Ongoing", "Apr 05 - 0", None):
+        assert parse_submission_period(raw) == (
+            detailed(raw)["start"], detailed(raw)["end"]
+        )

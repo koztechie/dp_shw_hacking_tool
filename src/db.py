@@ -317,6 +317,14 @@ MIGRATIONS = [
     CREATE INDEX IF NOT EXISTS idx_ai_calls_ts ON ai_calls(ts);
     CREATE INDEX IF NOT EXISTS idx_ai_calls_provider ON ai_calls(provider);
     """,
+    # v3: Прапорець якості парсингу дат (етап 18 PLAN_64).
+    # NULL  = ще не оцінювали (наявні історичні рядки до ретро-скрапингу, етап 23)
+    # FALSE = рядок дат був, але ми його НЕ зрозуміли (сигнал для якості даних)
+    # TRUE  = формат розпізнано (включно з "Ongoing" і порожнім полем)
+    # Деталі: docs/DATA_CONTRACT.md, розділ «Таблиця hackathons».
+    """
+    ALTER TABLE hackathons ADD COLUMN IF NOT EXISTS date_parse_ok BOOLEAN;
+    """,
 ]
 
 def reset_training_tables(con) -> dict:

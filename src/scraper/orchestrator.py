@@ -12,7 +12,7 @@ from src.scraper.hackathon_detail_scraper import scrape_hackathon_detail
 from src.scraper.projects_scraper import fetch_hackathon_projects, extract_subdomain
 from src.scraper.project_detail_scraper import scrape_project_detail
 from src.scraper.github_scraper import get_github_metrics
-from src.scraper.period_parser import parse_submission_period
+from src.scraper.period_parser import parse_submission_period_detailed
 from src.db import get_connection, init_db
 
 STOP_WORDS = ["student", "university", "high school", "internal", "closed"]
@@ -92,22 +92,30 @@ def run_full_ingestion(max_pages: int = 50):
             projects = fetch_hackathon_projects(subdomain)
             logger.info(f"Знайдено проектів для обробки: {len(projects)}")
             # --- СТРИМІНГОВИЙ ЗАПИС ТА ПАРАЛЕЛЬНА ОБРОБКА БАТЧАМИ ---
-            # Дати парсимо по-людськи (етап 12 PLAN_64): раніше тут був зріз
-            # рядка [:10]/[-10:] і в базу потрапляло сміття 'Apr 05 - 0' (F6),
-            # що отруювало ознаку days_before_deadline.
-            start_date, end_date = parse_submission_period(h.get("submission_period_dates"))
+            # Дати парсимо по-людськи (етапи 12/18 PLAN_64): раніше тут був
+            # зріз рядка [:10]/[-10:] і в базу потрапляло сміття 'Apr 05 - 0'
+            # (F6), що отруювало ознаку days_before_deadline. `date_parse_ok`
+            # фіксує якість парсингу: False = рядок був, але ми його не
+            # зрозуміли (див. docs/DATA_CONTRACT.md, розділ hackathons).
+            period = parse_submission_period_detailed(h.get("submission_period_dates"))
+            start_date, end_date, date_parse_ok = period["start"], period["end"], period["ok"]
+            if not date_parse_ok:
+                logger.warning(
+                    f"⚠️ Не вдалося розібрати дати хакатону {h_title!r}: "
+                    f"{h.get('submission_period_dates')!r} -> NULL"
+                )
             con = get_connection()
             try:
                 con.execute("BEGIN")
                 con.execute("""
                     INSERT INTO hackathons (
-                        id, url, title, organizer, start_date, end_date,
+                        id, url, title, organizer, start_date, end_date, date_parse_ok,
                         prize_total, participant_count, themes, sponsors,
                         judging_criteria, scraped_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, current_timestamp)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, current_timestamp)
                 """, [
                     h_id, h_url, h_title, h.get("organization_name"),
-                    start_date, end_date,
+                    start_date, end_date, date_parse_ok,
                     detail.get("prize_total"), detail.get("participant_count", 0),
                     json.dumps(detail.get("themes", [])), json.dumps(sponsors),
                     detail.get("judging_criteria", "")
