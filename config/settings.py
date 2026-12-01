@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     # GEMINI_API_KEY прибрано (етап 6 PLAN_64): ключа ніде не існувало він не
     # потрібен, а «fallback мімо → gemini» лише ховав порожній ключ.
     mimo_api_key: str = Field(default="", env="MIMO_API_KEY")
+    # ID моделі прямого API (етап 15 PLAN_64): старий хардкод mimo-v2.5-pro
+    # віддавав 400 «Unsupported model» — актуальний список: GET {base}/models.
+    mimo_model: str = Field(default="mimo-v2.6-flash", env="MIMO_MODEL")
     mimo_base_url: str = Field(default="https://api.xiaomimimo.com/v1", env="MIMO_BASE_URL")
     mimo_rpm_limit: int = Field(default=100, env="MIMO_RPM_LIMIT")
     mimo_daily_limit: int = Field(default=5000, env="MIMO_DAILY_LIMIT")
@@ -75,6 +78,7 @@ DB_PATH = SETTINGS.db_path
 CACHE_DIR = SETTINGS.cache_dir
 SENTRY_DSN = SETTINGS.sentry_dsn
 MIMO_API_KEY = SETTINGS.mimo_api_key
+MIMO_MODEL = SETTINGS.mimo_model
 MIMO_BASE_URL = SETTINGS.mimo_base_url
 MIMO_RPM_LIMIT = SETTINGS.mimo_rpm_limit
 MIMO_DAILY_LIMIT = SETTINGS.mimo_daily_limit

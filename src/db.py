@@ -288,7 +288,30 @@ MIGRATIONS = [
     CREATE INDEX IF NOT EXISTS idx_features_project_id ON features(project_id);
     CREATE INDEX IF NOT EXISTS idx_predictions_hackathon_url ON predictions(hackathon_url);
     CREATE INDEX IF NOT EXISTS idx_feedback_prediction_id ON feedback(prediction_id);
+    """,
+    # v2: Спостережуваність ШІ (етап 15 PLAN_64).
+    # Кожен рівень каскаду (mimo / openrouter / offline) пише рядок із
+    # реальною латентністю, статусом і якістю JSON — без цього неможливо
+    # сказати, чи «максимально точно» перед зміною промпту чи моделі.
     """
+    CREATE SEQUENCE IF NOT EXISTS ai_calls_id_seq START 1;
+    CREATE TABLE IF NOT EXISTS ai_calls (
+        id INTEGER PRIMARY KEY DEFAULT nextval('ai_calls_id_seq'),
+        ts TIMESTAMP DEFAULT current_timestamp,
+        task VARCHAR,
+        provider VARCHAR,
+        model VARCHAR,
+        status VARCHAR,
+        latency_ms INTEGER,
+        tokens_in INTEGER,
+        tokens_out INTEGER,
+        schema_ok BOOLEAN,
+        first_pass BOOLEAN,
+        error VARCHAR
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_calls_ts ON ai_calls(ts);
+    CREATE INDEX IF NOT EXISTS idx_ai_calls_provider ON ai_calls(provider);
+    """,
 ]
 
 def reset_training_tables(con) -> dict:

@@ -15,6 +15,7 @@ from openai import APIConnectionError, APIStatusError, OpenAI, RateLimitError  #
 
 from src.analyzer.prompt_validator import PromptSchemaValidator  # noqa: E402
 from src.analyzer.rate_limiter import check_and_increment  # noqa: E402
+from src.analyzer.ai_metrics import record_ai_call  # noqa: E402
 from src.logger import logger  # noqa: E402
 
 MAX_RESPONSE_SIZE = 100 * 1024  # 100KB ліміт
@@ -132,6 +133,11 @@ def _get_client(api_key: str, base_url: str) -> OpenAI:
         _clients[base_url] = OpenAI(api_key=api_key, base_url=base_url)
     return _clients[base_url]
 
+def _provider_for(base_url: str) -> str:
+    """Який рівень каскаду викликаємо (для метрик і circuit breaker)."""
+    return "mimo" if "xiaomi" in base_url.lower() or "mimo" in base_url.lower() else "openrouter"
+
+
 def _call_api(
     api_key: str,
     base_url: str,
@@ -140,7 +146,68 @@ def _call_api(
     thinking: bool = True,
     model: str = None,
     schema_name: str = None,
-    max_retries: int = 2
+    max_retries: int = 2,
+    task: str = None,
+) -> dict:
+    """Обгортка рівня каскаду: вимірює латентність і пише рядок у `ai_calls`.
+
+    Етап 15 PLAN_64. Метрики — best-effort: запис ніколи не кидає винятку,
+    бо додавання вимірювань не має створювати новий спосіб зламатись.
+    `meta` заповнює `_call_api_impl` (schema_ok / first_pass / токени).
+    """
+    meta: dict = {}
+    started = time.monotonic()
+    try:
+        result = _call_api_impl(
+            api_key=api_key,
+            base_url=base_url,
+            prompt=prompt,
+            image_bytes=image_bytes,
+            thinking=thinking,
+            model=model,
+            schema_name=schema_name,
+            max_retries=max_retries,
+            task=task,
+            meta=meta,
+        )
+    except Exception as e:
+        record_ai_call(
+            task=task or schema_name or "completion",
+            provider=_provider_for(base_url),
+            model=model or "",
+            status="exception",
+            latency_ms=int((time.monotonic() - started) * 1000),
+            error=str(e),
+        )
+        raise
+
+    is_error = isinstance(result, dict) and ("error" in result or "fallback" in result)
+    record_ai_call(
+        task=task or schema_name or "completion",
+        provider=_provider_for(base_url),
+        model=model or "",
+        status="error" if is_error else "ok",
+        latency_ms=int((time.monotonic() - started) * 1000),
+        tokens_in=meta.get("tokens_in"),
+        tokens_out=meta.get("tokens_out"),
+        schema_ok=meta.get("schema_ok"),
+        first_pass=meta.get("first_pass"),
+        error=result.get("error") if is_error else None,
+    )
+    return result
+
+
+def _call_api_impl(
+    api_key: str,
+    base_url: str,
+    prompt: str,
+    image_bytes: bytes = None,
+    thinking: bool = True,
+    model: str = None,
+    schema_name: str = None,
+    max_retries: int = 2,
+    task: str = None,
+    meta: dict = None,
 ) -> dict:
     try:
         client = _get_client(api_key=api_key, base_url=base_url)
@@ -152,7 +219,7 @@ def _call_api(
         return {"error": "Local rate limit exceeded", "fallback": True}
 
     # АНТИКРИХКІСТЬ: Миттєвий фолбек, якщо запобіжник відкритий (заощаджує час та ресурси)
-    provider = "mimo" if "xiaomi" in base_url.lower() or "mimo" in base_url.lower() else "openrouter"
+    provider = _provider_for(base_url)
     if mimo_circuit_breaker.is_open(provider):
         return {"error": f"Circuit breaker is OPEN for {provider}", "fallback": True}
 
@@ -176,9 +243,9 @@ def _call_api(
 
             target_model = model
             if image_bytes:
-                if "mimo" in model:
-                    target_model = "mimo-v2.5"
-                logger.info(f"ШІ-Клієнт: Виявлено зображення. Маршрутизація на Vision-модель ({target_model})...")
+                # Раніше тут був хардкод "mimo-v2.5" — моделі вже немає в API
+                # (етап 15 PLAN_64); використовуємо конфігуровану модель.
+                logger.info(f"ШІ-Клієнт: Виявлено зображення. Маршрутизація на ({target_model})...")
                 mime_type = _get_image_mime_type(image_bytes)
                 b64_img = base64.b64encode(image_bytes).decode("utf-8")
                 user_content = [
@@ -207,11 +274,19 @@ def _call_api(
                 
                 response_stream = client.chat.completions.create(**kwargs)
                 full_content = ""
+                usage = None
                 for chunk in response_stream:
+                    chunk_usage = getattr(chunk, "usage", None)
+                    if chunk_usage is not None:
+                        usage = chunk_usage
                     if chunk.choices and chunk.choices[0].delta.content:
                         full_content += chunk.choices[0].delta.content
                         if len(full_content.encode('utf-8')) > MAX_RESPONSE_SIZE:
                             raise ValueError(f"Response too large, exceeding limit of {MAX_RESPONSE_SIZE} bytes.")
+                # Токени провайдер віддає лише у стрімі-звіті (якщо віддає взагалі)
+                if meta is not None and usage is not None:
+                    meta["tokens_in"] = getattr(usage, "prompt_tokens", None)
+                    meta["tokens_out"] = getattr(usage, "completion_tokens", None)
                 return full_content
 
             # ВИКЛИКАЄМО API ЧЕРЕЗ ЗАПОБІЖНИК ТА ТЕНАСІТІ
@@ -265,7 +340,15 @@ def _call_api(
                         continue
                     else:
                         logger.error(f"❌ Всі спроби невдалі: {error_msg}")
+                        if meta is not None:
+                            meta["schema_ok"] = False
+                            meta["first_pass"] = False
                         return {"error": error_msg, "fallback": True}
+
+            if meta is not None and schema_name:
+                # Валідно ВПЕРШЕ = жодного ретраю за схемою (етап 15 PLAN_64)
+                meta["schema_ok"] = True
+                meta["first_pass"] = (attempt == 0)
 
             return parsed_result
 
@@ -313,12 +396,18 @@ def generate_json_with_failover(
     thinking: bool = True,
     schema_name: str = None,
     max_retries: int = 2,
+    task: str = None,
 ) -> dict:
-    """Каскадний AI-роутер: MiMo → OpenRouter → Offline Fallback."""
+    """Каскадний AI-роутер: MiMo → OpenRouter → Offline Fallback.
+
+    `task` — лейбл завдання для таблиці ai_calls (за замовчуванням — назва
+    JSON-схеми: idea_generation, techspec, hard_constraints тощо).
+    """
     # Sanitize prompt before sending
     prompt = sanitize_user_input(prompt)
+    task_label = task or schema_name or "completion"
     
-    from config.settings import MIMO_API_KEY, MIMO_BASE_URL, OPENROUTER_API_KEY, OPENROUTER_BASE_URL
+    from config.settings import MIMO_API_KEY, MIMO_BASE_URL, MIMO_MODEL, OPENROUTER_API_KEY, OPENROUTER_BASE_URL
 
     # Спроба 1: MiMo
     if MIMO_API_KEY and MIMO_API_KEY != "your_key_here":
@@ -328,9 +417,10 @@ def generate_json_with_failover(
             prompt,
             image_bytes,
             thinking,
-            model="mimo-v2.5-pro",
+            model=MIMO_MODEL,
             schema_name=schema_name,
             max_retries=max_retries,
+            task=task_label,
         )
         if result and "error" not in result:
             return result
@@ -345,12 +435,21 @@ def generate_json_with_failover(
             thinking,
             model="meta-llama/llama-3.3-70b-instruct:free",
             schema_name=schema_name,
-            max_retries=max_retries
+            max_retries=max_retries,
+            task=task_label,
         )
         if result and "error" not in result:
             return result
 
-    # Fallback
+    # Рівень 3: офлайн-заглушки — теж вимірюємо, щоб бачити частку «вимкнено»
+    record_ai_call(
+        task=task_label,
+        provider="offline",
+        model="none",
+        status="fallback",
+        latency_ms=0,
+        error="all_cascade_levels_unavailable",
+    )
     return {"error": "All APIs unavailable", "fallback": True}
 
 

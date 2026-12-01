@@ -14,8 +14,9 @@
 | Тести | `pytest tests/unit tests/integration tests/e2e` → **245 passed / 0 failed** |
 | CSRF | 2 шари (походження + HMAC-токен), **29 тестів** `tests/integration/test_csrf_protection.py` |
 | `POST /training/reset` | 5 запобіжників; повний цикл на **копії** БД → 200, видалено 2606 рядків, `audit_log` збережено |
-| Середовище | Python 3.12.16, 106 пакетів, `./scripts/check_env.sh` → exit 0 (включно зі звіркою `.env.example` ↔ `settings.py`) |
+| Середовище | Python 3.12.16, 107 пакетів, `./scripts/check_env.sh` → exit 0 (включно зі звіркою `.env.example` ↔ `settings.py`) |
 | Резервні копії | `src/db_backup.py` (каталог поруч із БД) + ротація 7; `tests/unit/test_backup_restore.py` |
+| Спостережуваність ШІ | таблиця `ai_calls` (міграція v2) + метрики в `/metrics`: рівні каскаду, % валідності JSON, p95/avg латентність; 8 тестів `tests/integration/test_ai_metrics.py` |
 | Скрапер/інгест | у БД **87 хакатонів / 2519 проєктів** (`data/dp_shw.duckdb`) |
 | Документація | README не суперечить коду; `.env.example` = `config/settings.py` (гард-тест) |
 
@@ -36,6 +37,7 @@
 
 ## ❌ Не працює / не зроблено
 
+* **Прямий MiMo API зараз віддає `402 Insufficient account balance`** (виміряно 2026-12-01 через таблицю `ai_calls`). Доки рахунок не поповнено, **кожен** реальний виклик падає в офлайн-заглушки (видно в `ai_calls`: `provider=mimo, status=error, error=APIStatusError: 402` → `provider=offline`). Дія користувача: поповнити рахунок або чекати етап 40 (рівень через OpenCode, який використовує власну авторизацію). *Раніше було гірше: хардкод `mimo-v2.5-pro` давав `400 Unsupported model` — виправлено в етапі 15.*
 * `dp_shw.service` — файл виправлено (етап 6), але **в systemd не встановлено**; рішення «сервіс чи ручний запуск» — етап 62.
 * Щотижневий `anacron`-планувальник падав із `ModuleNotFoundError` (логи 14/21.11.2026); шляхи виправлено в етапі 6, **фактичний запуск не підтверджено**.
 * `shap` не встановлено (опціональний, `xai_explainer` деградує без нього) — `requirements.txt`.
