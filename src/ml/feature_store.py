@@ -72,9 +72,20 @@ class LightweightFeatureStore:
             if limit:
                 query += f" LIMIT {limit}"
                 
-            # КРИТИЧНИЙ ФІКС: fetch_arrow_table() (нульове копіювання) замість fetchdf()
-            table = con.execute(query).fetch_arrow_table()
-            df = table.to_pandas()
+            # `fetchdf()`, а НЕ `fetch_arrow_table()`.
+            #
+            # Раніше тут стояло «КРИТИЧНИЙ ФІКС: fetch_arrow_table() (нульове
+            # копіювання)», але `pyarrow` НЕМАЄ в жодному файлі залежностей
+            # (виміряно: requirements.txt, requirements.lock.txt, pyproject.toml)
+            # і не встановлено — тож `get_training_data()` падав з
+            # `ModuleNotFoundError` при **кожному** виклику. Тобто головний шлях
+            # завантаження навчальних даних був неробочим.
+            #
+            # Його ховав мок: тест підміняв `fetch_arrow_table`, тому зелений
+            # прогін нічого не говорив про реальний стан. Решта кодової бази
+            # (10 місць) використовує `fetchdf()` — робимо так само: нова
+            # залежність заради мікрооптимізації на 3296 рядках не варта.
+            df = con.execute(query).fetchdf()
             
             self._monitor_data_quality(df)
             return df
