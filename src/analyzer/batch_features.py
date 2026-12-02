@@ -112,8 +112,9 @@ def run_batch_feature_extraction(incremental: bool = True):
                                 commit_count_48h, final_score, sponsor_challenge_match,
                                 has_video_demo, competition_density, prize_numeric,
                                 semantic_pca_1, semantic_pca_2, semantic_pca_3, github_stars,
-                                repo_size, repo_issues, days_before_deadline, prize_per_team, organizer_reputation
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                repo_size, repo_issues, days_before_deadline, prize_per_team, organizer_reputation,
+                                github_metrics_available
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                             [
                                 p_dict["id"],
@@ -139,6 +140,7 @@ def run_batch_feature_extraction(incremental: bool = True):
                                 f["days_before_deadline"],
                                 f["prize_per_team"],
                                 f["organizer_reputation"],
+                                f["github_metrics_available"],
                             ],
                         )
                     con.commit()

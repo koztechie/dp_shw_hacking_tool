@@ -17,7 +17,12 @@ API-список `devpost.com/api/hackathons` віддає лише СВІЖІ �
     venv/bin/python scripts/retro_scrape.py before     # знімок «до»
     venv/bin/python scripts/retro_scrape.py scrape     # ретро-скрап 87 (~1 год)
     venv/bin/python scripts/retro_scrape.py features   # backfill features (~20 хв)
+    venv/bin/python scripts/retro_scrape.py features --full  # ПОВНИЙ перерахунок
     venv/bin/python scripts/retro_scrape.py report     # docs/RETRO_SCRAPE.md
+
+`features` без `--full` заповнює ЛИШЕ проєкти без ознак (інкрементально) і НЕ
+оновлює вже наявні рядки — після зміни вихідних даних (напр. після
+`scripts/refetch_github.py`, етап 24) потрібен `--full`.
 
 Або `all` послідовно. Мережа потрібна для `scrape`.
 """
@@ -148,12 +153,19 @@ def cmd_scrape() -> int:
     return 0
 
 
-def cmd_features() -> int:
+def cmd_features(full: bool = False) -> int:
     from src.analyzer.batch_features import run_batch_feature_extraction
 
-    print("🧩 Backfill `features` для всіх проєктів (інкрементально)...")
-    run_batch_feature_extraction(incremental=True)
-    print("✅ Backfill ознак завершено.")
+    if full:
+        print("🧩 ПОВНИЙ перерахунок `features` для всіх хакатонів...")
+        run_batch_feature_extraction(incremental=False)
+    else:
+        print("🧩 Backfill `features` лише для проєктів БЕЗ ознак (інкрементально)...")
+        run_batch_feature_extraction(incremental=True)
+        print("   ⚠️ Інкрементальний режим НЕ оновлює вже наявні рядки — "
+              "після зміни вихідних даних (напр. перерахунку GitHub) "
+              "використовуй --full.")
+    print("✅ Роботу з ознаками завершено.")
     return 0
 
 
@@ -340,6 +352,13 @@ def main() -> int:
         help="before=знімок «до», scrape=ретро-скрап, features=backfill ознак, "
              "report=звіт, all=послідовно все",
     )
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="для `features`: ПОВНИЙ перерахунок усіх рядків, а не лише "
+             "проєктів без ознак. Потрібно після зміни вихідних даних "
+             "(напр. після scripts/refetch_github.py, етап 24)",
+    )
     args = parser.parse_args()
 
     if args.step in ("before", "all"):
@@ -351,7 +370,7 @@ def main() -> int:
         if rc:
             return rc
     if args.step in ("features", "all"):
-        rc = cmd_features()
+        rc = cmd_features(full=args.full)
         if rc:
             return rc
     if args.step in ("report", "all"):
