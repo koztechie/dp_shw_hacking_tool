@@ -107,10 +107,16 @@ class LightweightFeatureStore:
                 [f"f.{c}" for c in DB_FEATURE_COLUMNS]
                 + [f"p.{c}" for c in PROJECT_FEATURE_COLUMNS]
             )
+            # `hackathon_id` — НЕ ознака, а ключ для ГРУПУВАННЯ при
+            # розбитті (етап 32 PLAN_64): проєкти одного хакатону не мають
+            # потрапити в train і test одночасно, бо ознаки хакатону
+            # (prize_numeric, competition_density, organizer_reputation)
+            # для них СПІЛЬНІ — інакше модель «пам'ятає» хакатон і метрика
+            # завищується. Споживачі мають виключати його з ознак явно.
             query = f"""
                 SELECT
                     {feature_cols},
-                    p.{FEATURE_TARGET}, p.scraped_at
+                    p.{FEATURE_TARGET}, p.scraped_at, p.hackathon_id
                 FROM features f
                 JOIN projects p ON f.project_id = p.id
                 WHERE p.description IS NOT NULL AND length(p.description) > 10

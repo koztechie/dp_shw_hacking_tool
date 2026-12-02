@@ -26,36 +26,44 @@ class TestMLPipeline:
         mock_store = MagicMock()
         mock_store_class.return_value = mock_store
         
-        # Створюємо синтетичний датасет
-        dates = pd.date_range("2024-01-01", periods=10)
+        # Створюємо синтетичний датасет.
+        # Етап 32: обов'язкові `hackathon_id` (групування) і `scraped_at`
+        # (temporal) — без них prepare_dataset відмовляється робити
+        # розбиття, бо fallback на випадковий split прибрано як витік.
+        n = 10
+        dates = pd.date_range("2024-01-01", periods=n)
         df = pd.DataFrame({
             "scraped_at": dates,
+            # 5 хакатонів по 2 проєкти — щоб групування мало що різати
+            "hackathon_id": [f"h{i // 2}" for i in range(n)],
             "uses_sponsor_tech": [True, False] * 5,
-            "team_size": np.random.randint(1, 5, 10),
+            "team_size": np.random.randint(1, 5, n),
             "is_winner": [0, 1] * 5
         })
-        
+
         # Перемішаємо дати, щоб перевірити сортування
         df = df.sample(frac=1.0, random_state=42).reset_index(drop=True)
         mock_store.get_training_data.return_value = df
-        
+
         X_train, X_test, y_train, y_test = prepare_dataset()
-        
+
         # Перевіряємо виклики
         mock_store.snapshot_features.assert_called_once()
         mock_store.get_training_data.assert_called_once()
-        
-        # Перевіряємо, що scraped_at було видалено з X
-        assert "scraped_at" not in X_train.columns
-        assert "scraped_at" not in X_test.columns
-        
+
+        # Перевіряємо, що службові колонки НЕ потрапили в ознаки
+        # (етап 32: hackathon_id — ключ групування, а не ознака)
+        for col in ("scraped_at", "hackathon_id"):
+            assert col not in X_train.columns, f"{col} потрапив в ознаки"
+            assert col not in X_test.columns, f"{col} потрапив в ознаки"
+
         # Перевіряємо булеві колонки
         assert X_train["uses_sponsor_tech"].dtype == int
-        
-        # Перевіряємо розбиття (TimeSeriesSplit n_splits=5)
-        assert len(X_train) + len(X_test) <= 10
+
+        # Групований temporal split: обидві частини непорожні
         assert len(X_train) > 0
         assert len(X_test) > 0
+        assert len(X_train) + len(X_test) <= n
 
     @patch("src.ml.prepare_dataset.LightweightFeatureStore")
     def test_prepare_dataset_empty(self, mock_store_class):
@@ -221,9 +229,17 @@ class TestTrainEnsemble:
     @patch("src.ml.train_ensemble.Path.exists")
     def test_train_ensemble_success(self, mock_exists, mock_dump, mock_load, mock_log_exp, mock_calibrated_class, mock_opt, mock_prepare, mock_check_mem):
         mock_check_mem.return_value = True
-        X_train = pd.DataFrame({"f1": [1, 2, 3], "f2": [4, 5, 6]})
-        X_test = pd.DataFrame({"f1": [7, 8], "f2": [9, 10]})
-        y_train = pd.Series([0, 1, 0])
+        # Етап 32: train має бути ДОСТУТНЬО ВЕЛИКИМ для calibration split
+        # (калибрування вимикається при < 5 прикладів — інакше
+        # CalibratedClassifierCV на 2-3 точках не має сенсу). 20 рядків
+        # дають 16 fit + 4 calibration.
+        n_tr = 20
+        X_train = pd.DataFrame({
+            "f1": np.arange(n_tr, dtype=float),
+            "f2": np.arange(n_tr, dtype=float) * 2,
+        })
+        X_test = pd.DataFrame({"f1": [7.0, 8.0], "f2": [9.0, 10.0]})
+        y_train = pd.Series([i % 2 for i in range(n_tr)])
         y_test = pd.Series([1, 0])
         mock_prepare.return_value = (X_train, X_test, y_train, y_test)
         mock_opt.return_value = {"rf_max_depth": 5}

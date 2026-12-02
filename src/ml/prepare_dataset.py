@@ -4,6 +4,15 @@ from pathlib import Path
 
 from src.logger import logger  # noqa: E402
 from src.ml.feature_store import LightweightFeatureStore  # noqa: E402
+# Етап 32 PLAN_64: групування по хакатонах + гард витоку. `TimeSeriesSplit`
+# сам по собі НЕ групує — проєкти одного хакатону могли потрапити в обидва
+# боки, і метрика завишувалась через спільні ознаки хакатону.
+from src.ml.splitter import assert_no_leak, group_temporal_split  # noqa: E402
+
+# Колонки, які НІКОЛИ не є ознаками: ключ групування і службові поля.
+# Без явного виключення `hackathon_id` потрапив би в X як категоріальна
+# змінна — і це був би ще один витік (модель вчила б ідентифікатор групи).
+NON_FEATURE_COLUMNS = ("hackathon_id", "scraped_at")
 
 
 def prepare_dataset():
@@ -23,18 +32,14 @@ def prepare_dataset():
 
     # КРИТИЧНИЙ ФІКС: Явне сортування за часом перед split
     # Feature Store вже сортує за scraped_at DESC, але гарантуємо це тут
-    if "scraped_at" in df.columns:
-        df = df.sort_values("scraped_at", ascending=True).reset_index(drop=True)
-        df = df.drop("scraped_at", axis=1)  # Видаляємо після сортування
-    else:
-        logger.warning("⚠️ Колонка scraped_at відсутня! Temporal Validation неможлива.")
-        # Fallback на випадкове розбиття
-        from sklearn.model_selection import train_test_split
+    if "scraped_at" not in df.columns:
+        raise ValueError(
+            "scraped_at відсутній — temporal split неможливий. "
+            "Fallback на випадкове розбиття прибрано в етапі 32: він "
+            "ховав витік, роблячи «майбутнє» випадково перемішаним."
+        )
 
-        X = df.drop("is_winner", axis=1)
-        y = df["is_winner"]
-        return train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
-
+    df = df.sort_values("scraped_at", ascending=True).reset_index(drop=True)
     df = df.fillna(0)
 
     bool_cols = [
@@ -52,23 +57,35 @@ def prepare_dataset():
     X = df.drop("is_winner", axis=1)
     y = df["is_winner"]
 
-    # КРИТИЧНИЙ ФІКС: TimeSeriesSplit замість train_test_split
-    # Це гарантує, що модель ніколи не побачить майбутні дані
-    from sklearn.model_selection import TimeSeriesSplit
+    # Етап 32 PLAN_64: ГРУПОВАНИЙ temporal split замість голого
+    # TimeSplit. Попередня версія гарантувала «не бачити майбутнє», але НЕ
+    # групувала по хакатонах: проєкти одного хакатону мають спільні ознаки
+    # (prize_numeric, competition_density, organizer_reputation), тож
+    # хакатон у train і test давав моделі можливість «пам'ятати» його —
+    # завищена метрика без жодної реальної якості.
+    train_idx, test_idx = group_temporal_split(
+        df["hackathon_id"].to_numpy(),
+        df["scraped_at"].to_numpy(),
+        test_fraction=0.2,
+    )
+    if len(test_idx) == 0:
+        raise ValueError(
+            "Тестова вибірка порожня: замало хакатонів для групованого split"
+        )
+    # Структурний гард витоку — викликається І тут, І тестом
+    assert_no_leak(df["hackathon_id"].to_numpy(), train_idx, test_idx)
 
-    tscv = TimeSeriesSplit(n_splits=5)
-
-    # Використовуємо останній fold для тестування
-    train_idx, test_idx = None, None
-    for train_index, test_index in tscv.split(X):
-        train_idx, test_idx = train_index, test_index
+    # Oзнаки: БЕЗ `hackathon_id` (ключ групування, не ознака) і БЕЗ
+    # `scraped_at` (час скрапінгу — подив. докстрінг NON_FEATURE_COLUMNS)
+    feature_cols = [c for c in X.columns if c not in NON_FEATURE_COLUMNS]
+    X = X[feature_cols]
 
     X_train = X.iloc[train_idx]
     X_test = X.iloc[test_idx]
     y_train = y.iloc[train_idx]
     y_test = y.iloc[test_idx]
 
-    print("=== ПІДГОТОВКА ДАТАСЕТУ (TimeSeriesSplit) ===")
+    print("=== ПІДГОТОВКА ДАТАСЕТУ (Grouped Temporal Split) ===")
     print(f"Тренування на МИНУЛОМУ: {len(X_train)} проектів")
     print(f"Тестування на МАЙБУТНЬОМУ: {len(X_test)} проектів")
     print(f"Win rate train: {y_train.mean() * 100:.2f}% | Win rate test: {y_test.mean() * 100:.2f}%")
@@ -94,8 +111,13 @@ def prepare_dataset_full():
     if df.empty:
         raise ValueError("Датасет порожній!")
 
-    if "scraped_at" in df.columns:
-        df = df.drop("scraped_at", axis=1)
+    # Етап 32 PLAN_64: прибираємо НЕ ознаки. Раніше тут падав лише
+    # `scraped_at`, а `hackathon_id` (доданий для групованого split)
+    # лишався б у X — категоріальний ідентифікатор групи як ознака.
+    # Це був би витік: модель вчила б «хакатон №Х», а не ознаки проєкту.
+    for col in NON_FEATURE_COLUMNS:
+        if col in df.columns:
+            df = df.drop(col, axis=1)
 
     df = df.fillna(0)
 
@@ -113,7 +135,11 @@ def prepare_dataset_full():
 
     X = df.drop("is_winner", axis=1)
     y = df["is_winner"]
-    
+
+    # Гард: жодної не-ознаки в X (див. NON_FEATURE_COLUMNS)
+    leaked = set(NON_FEATURE_COLUMNS) & set(X.columns)
+    assert not leaked, f"не-ознаки потрапили в X: {sorted(leaked)}"
+
     return X, y
 
 

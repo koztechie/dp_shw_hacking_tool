@@ -25,6 +25,8 @@ from src.logger import logger  # noqa: E402
 from src.ml.experiment_tracker import log_experiment  # noqa: E402
 from src.ml.focal_loss import focal_loss_objective  # noqa: E402
 from src.ml.prepare_dataset import prepare_dataset  # noqa: E402
+# Етап 32 PLAN_64: calibration split (окремо від тесту) + seed для Optuna
+from src.ml.splitter import RANDOM_STATE, calibration_split  # noqa: E402
 from src.utils.memory_guard import memory_guard  # noqa: E402
 
 
@@ -64,7 +66,13 @@ def optimize_hyperparameters(X_train, y_train):
         scores = cross_val_score(ensemble, X_train, y_train, cv=cv, scoring="average_precision", n_jobs=1)
         return scores.mean()
 
-    study = optuna.create_study(direction="maximize")
+    # Етап 32 PLAN_64: seed для sampler. Без нього Optuna бере
+    # випадковий TPESampler, і два прогони дають РІЗНІ гіперпараметри —
+    # тоді «чи покращилось?» стає невідповіддю на випадковість.
+    study = optuna.create_study(
+        direction="maximize",
+        sampler=optuna.samplers.TPESampler(seed=RANDOM_STATE),
+    )
 
     def gc_callback(study, trial):
         import gc
@@ -115,25 +123,66 @@ def train_ensemble():
         scale_pos_weight=scale_weight
     )
 
+    # Етап 32 PLAN_64: ВИТІК КАЛІБРУВАННЯ ВИПРАВЛЕНО.
+    #
+    # БУЛО: `CalibratedClassifierCV(...).fit(X_test, y_test)` — isotonic-
+    # регресія вчилась на ТЕСТОВИХ мітках, і потім той самий X_test
+    # використовувався для прогнозу й для `average_precision`. Тобто тестова
+    # вибірка використовувалась ТРИЧІ, і фінальна метрика була
+    # самоперевіркою: калібрування «підлаштувалось» під тест.
+    #
+    # СТАЛО: спершу ділимо TRAIN на навчання і калібрування, навчаємо
+    # моделі на навчальній частині, калібруємо на КІНЦІ train (найновіші
+    # навчальні приклади — найбільш подібні до тесту, але З НИМ НЕ ТІ САМІ).
+    # Тест калібрування НЕ бачить узагалі.
+    cal_train_idx, cal_idx = calibration_split(len(X_train))
+
+    has_cal = len(cal_idx) > 0
+    if not has_cal:
+        logger.warning(
+            "⚠️ Замало даних для calibration split — калібрування вимкнено."
+        )
+        X_fit, y_fit = X_train, y_train
+    else:
+        X_fit, y_fit = X_train.iloc[cal_train_idx], y_train.iloc[cal_train_idx]
+        X_cal, y_cal = X_train.iloc[cal_idx], y_train.iloc[cal_idx]
+        logger.info(
+            f"🎯 Розподіл train: {len(X_fit)} навчання + {len(X_cal)} "
+            f"калібрування (тестові {len(X_test)} НЕ використовуються)"
+        )
+
     logger.info("Тренування Random Forest (з class_weight='balanced')...")
-    rf.fit(X_train, y_train)
+    rf.fit(X_fit, y_fit)
 
     import gc
     gc.collect()
 
     logger.info("Тренування XGBoost (з scale_pos_weight)...")
-    xgb.fit(X_train, y_train)
-    
+    xgb.fit(X_fit, y_fit)
+
     gc.collect()
 
-    # КРИТИЧНИЙ ФІКС: Калібрування ймовірностей
-    # Isotonic regression краще працює для малих датасетів
-    logger.info("🎯 Калібрування ймовірностей моделей (Isotonic Regression)...")
-    rf = CalibratedClassifierCV(rf, cv="prefit", method="isotonic")
-    rf.fit(X_test, y_test)
+    if has_cal:
+        logger.info("🎯 Калібрування ймовірностей (Isotonic) на calibration split...")
+        rf_cal = CalibratedClassifierCV(rf, cv="prefit", method="isotonic")
+        rf_cal.fit(X_cal, y_cal)
 
-    xgb = CalibratedClassifierCV(xgb, cv="prefit", method="isotonic")
-    xgb.fit(X_test, y_test)
+        xgb_cal = CalibratedClassifierCV(xgb, cv="prefit", method="isotonic")
+        xgb_cal.fit(X_cal, y_cal)
+        # Далі оцінюємо КАЛІБРОВАНІ моделі; тест при цьому вони не бачили
+        rf, xgb = rf_cal, xgb_cal
+
+    # ГАРД ВИТОКУ: calibration-індекси мають бути всередині TRAIN і
+    # НЕ перетинатись із тестом. Викликається І тут, І тестом
+    # `test_calibration_never_sees_test_set`.
+    assert not has_cal or set(cal_idx) <= set(range(len(X_train))), (
+        "ВИТІК: calibration-індекси поза межами train"
+    )
+    # Тестові індекси йдуть ПІСЛЯ train у початковому порядку даних,
+    # отже розріз [0, len(X_train)) гарантує: calibration не бачить тест.
+    assert not has_cal or set(cal_idx).isdisjoint(
+        set(range(len(X_train), len(X_train) + len(X_test)))
+    ), "ВИТІК: calibration split перетинається з тестовим"
 
     # Soft Voting Ensemble (усереднення каліброваних ймовірностей)
     logger.info("Оцінювання Soft Voting Ensemble...")
