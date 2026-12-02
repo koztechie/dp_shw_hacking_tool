@@ -97,6 +97,40 @@ class TestPredictor:
         with pytest.raises(RuntimeError, match="Підпис моделі не валідний"):
             _safe_model_load(model_file)
 
+    def test_predict_returns_float(self, monkeypatch, tmp_path):
+        """`predict_win_probability` повертає float у [0, 1], навіть без моделі.
+
+        **Відновлено на етапі 28:** цей тест був видалений випадково під
+        час переписування `TestPredictor` в етапі 27 (я замінив увесь клас
+        новою версією й не переніс останній тест). Він охороняє контракт
+        етапа 27: відсутність моделі -> чесні `0.5`, а НЕ вигадані `0.0`.
+
+        `MODEL_PATH` підміняємо на неіснуючий шлях, бо в тестах він дивиться
+        на СПРАВЖНІЙ `data/models` (константа рівня модуля, її не чіпає
+        `redirect_models_dir`) — без підміни результат залежав би від того,
+        чи локально зараз навчена модель.
+        """
+        import src.ml.predictor as pred
+
+        monkeypatch.setattr(pred, "MODEL_PATH", tmp_path / "nope.pkl")
+
+        from src.ml.predictor import predict_win_probability
+
+        result = predict_win_probability({
+            "title": "Test Project",
+            "uses_sponsor_tech": True,
+            "tech_count": 5,
+            "has_social_angle": True,
+            "description_length": 500,
+            "has_github": True,
+        })
+
+        assert isinstance(result, float)
+        assert 0.0 <= result <= 1.0
+        # Етап 27: «моделі немає» = чесне «не знаю», а не «точно програє»
+        assert result == 0.5
+
+
 class TestURLValidation:
     """Тести для SSRF-захисту."""
 
