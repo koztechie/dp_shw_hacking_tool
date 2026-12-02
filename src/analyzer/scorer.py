@@ -12,6 +12,11 @@ from src.analyzer.xai_explainer import explain_prediction  # noqa: E402
 from src.logger import logger  # noqa: E402
 from src.ml.embedder import EmbedderSingleton  # noqa: E402
 from src.ml.predictor import predict_win_probability  # noqa: E402
+# Етап 30 PLAN_64: ЄДИНЕ джерело правди для набору ознак. Раніше scorer
+# будував словник вручну і не імпортував `config.features` узагалі — через
+# це він міг тихо розійтися з моделлю (бракувало `github_metrics_available`,
+# зайвий `title`, який взагалі не ознака).
+from config.features import PREHOC_FEATURES  # noqa: E402
 
 
 def get_embedder():
@@ -54,17 +59,33 @@ def _simulate_judge(idea: dict, hackathon_data: dict) -> dict:
     return result
 
 
-def score_idea(idea: dict, hackathon_data: dict) -> float:
-    logger.info(f"⚖️ Початок оцінювання ідеї: '{idea.get('title')}'")
+def build_prehoc_features(idea: dict, hackathon_data: dict) -> dict:
+    """Ознаки нової ідеї — ЛИШЕ pre-hoc (етап 30 PLAN_64).
 
+    **Чому тільки pre-hoc:** на момент генерації ідеї post-hoc даних
+    (github, коміти, лайки, демо) ще НЕ ІСНУЄ. Раніше вони хардкодились:
+    `has_github: False`, `commit_count_48h: 0`, `github_stars: 0` — і це
+    було ще чесно (нуль = «не зроблено»), але `has_video_demo: True` була
+    **брешею**: модель вважала, що демо вже є.
+
+    Гірче — саме так народжувався витік ознак: модель навчалась на
+    РЕАЛЬНИХ проєктах, де `commit_count_48h` = справжнє число, а на
+    інференсі приходив 0 («ще не зроблено»). Одне число — два змісти.
+
+    Тепер post-hoc ознаки ВОБШИ не потрапляють у словник: їх
+    `validate_features` допише нулем, тож результат той самий, але код
+    більше не стверджує, що знає те, чого не знає.
+
+    Набір фіксується `PREHOC_FEATURES` з `config/features.py` — того
+    самого, що імпортують `feature_store`, `predictor` і тести.
+    """
     prize_str = str(hackathon_data.get("prize_total") or "0")
     prize_digits = re.sub(r"\D", "", prize_str)
     prize_numeric = int(prize_digits) if prize_digits else 0
     participants = int(hackathon_data.get("participant_count") or 100)
     competition_density = round(participants / 40, 2)
 
-    features = {
-        "title": idea.get("title", "Unknown Idea"),
+    values = {
         "uses_sponsor_tech": _safe_len(idea.get("sponsor_tech_used")) > 0,
         "tech_count": _safe_len(idea.get("tech_stack")),
         "has_social_angle": any(
@@ -72,21 +93,44 @@ def score_idea(idea: dict, hackathon_data: dict) -> float:
             for kw in ["health", "education", "sustainab", "accessib", "poverty", "eco"]
         ),
         "description_length": _safe_len(idea.get("solution")),
-        "has_github": False,
-        "readme_length": 0,
-        "commit_count_48h": 0,
+        # 0.85 — константа-заглушка: реальний novelty_score на інференсі
+        # потребує всіх минулих описів (є в `calculate_novelty_score`), але
+        # це ВАЛІДНЕ pre-hoc значення (обчислюється з опису), на відміну
+        # від post-hoc нулів — тут немає «витоку», бо ознака не змінює
+        # свого змісту між тренуванням і інференсом.
         "novelty_score": 0.85,
-        "likes": 0,
-        "team_size": 1,
         "sponsor_challenge_match": bool(idea.get("target_track")),
-        "has_video_demo": True,
         "competition_density": competition_density,
         "prize_numeric": prize_numeric,
         "semantic_pca_1": float(idea.get("semantic_pca_1", 0.0)),
         "semantic_pca_2": float(idea.get("semantic_pca_2", 0.0)),
         "semantic_pca_3": float(idea.get("semantic_pca_3", 0.0)),
-        "github_stars": 0,
+        "team_size": 1,
     }
+
+    # Гард від «тихого» розходження: якщо хтось додасть у цей словник
+    # ознаку поза `PREHOC_FEATURES`, він отримає зрозумілу помилку замість
+    # того, щоб post-hoc значення тихо поїхало в модель.
+    unexpected = set(values) - set(PREHOC_FEATURES)
+    if unexpected:
+        raise ValueError(
+            f"scorer будує ознаки поза PREHOC_FEATURES: {sorted(unexpected)}. "
+            f"Додайте їх у config/features.py (і вирішіть, pre-hoc вони чи "
+            f"post-hoc) — інакше це витік ознак на інференсі."
+        )
+    missing = set(PREHOC_FEATURES) - set(values)
+    if missing:
+        raise ValueError(
+            f"scorer не будує всі PREHOC-ознаки: {sorted(missing)}. "
+            f"Модель отримає 0 замість значення."
+        )
+    return values
+
+
+def score_idea(idea: dict, hackathon_data: dict) -> float:
+    logger.info(f"⚖️ Початок оцінювання ідеї: '{idea.get('title')}'")
+
+    features = build_prehoc_features(idea, hackathon_data)
 
     ml_score = predict_win_probability(features)
     confidence = abs(ml_score - 0.5) * 2
