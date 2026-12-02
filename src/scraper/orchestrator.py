@@ -14,6 +14,7 @@ from src.scraper.github_scraper import TRANSIENT_REASONS, get_github_metrics
 from src.scraper.period_parser import parse_submission_period_detailed
 from src.scraper.url_normalizer import entity_id, normalize_url
 from src.analyzer.award_classifier import classify_award
+from config.settings import SCRAPE_DELAY_SECONDS
 from src.db import get_connection, init_db
 
 STOP_WORDS = ["student", "university", "high school", "internal", "closed"]
@@ -145,7 +146,8 @@ def _process_single_project(p: dict, h_id: str) -> dict:
         "github_write": github_write,
     }
 
-def run_full_ingestion(max_pages: int = 50, hackathons: list[dict] | None = None):
+def run_full_ingestion(max_pages: int = 50, hackathons: list[dict] | None = None,
+                       initialize: bool = True):
     """
     Повний цикл збору даних з Devpost.
     Використовує Lightweight ThreadPool для паралельного I/O мережі,
@@ -157,8 +159,15 @@ def run_full_ingestion(max_pages: int = 50, hackathons: list[dict] | None = None
     10 із 87 після 60 сторінок). Записи формуються з нашої БД
     (`scripts/retro_scrape.py`).
     """
-    logger.info("Запуск ініціалізації бази даних...")
-    init_db()
+    # `initialize=False` — для ТОЧКОВОГО скрейпу по одному хакатону
+    # (`scripts/saturate_data.py`): `init_db()` робить бекап, і на 20 хакатонів
+    # це дало б 20 однакових бекапів. Тоді ініціалізацію робить викликавець,
+    # один раз.
+    if initialize:
+        logger.info("Запуск ініціалізації бази даних...")
+        init_db()
+    else:
+        logger.info("Ініціалізацію пропущено (initialize=False) — викликавець зробив її раніше.")
 
     if hackathons is not None:
         hackathons_list = hackathons
@@ -333,8 +342,18 @@ def run_full_ingestion(max_pages: int = 50, hackathons: list[dict] | None = None
         except Exception as e:
             logger.error(f"Помилка збору хакатону: {e}")
             
-        time.sleep(2)
-        
+        # ЗАТРИМКА МІЖ ХАКАТОНАМИ (етап 25 PLAN_64): раніше тут був хардкод
+        # `time.sleep(2)`, а конфіг `scrape_delay_seconds` — головний спосіб
+        # дотримуватись лімітів і поваги до robots/ToS — ігнорувався.
+        # Цей рядок і є ЖУРНАЛОМ ЗАТРИМОК: кожен факт паузи фіксується,
+        # тож «скрейп не порушує ліміти» перевірюється, а не віриться.
+        if SCRAPE_DELAY_SECONDS > 0:
+            logger.info(
+                f"⏸ ЖУРНАЛ ЗАТРИМОК: пауза {SCRAPE_DELAY_SECONDS}s "
+                f"(scrape_delay) після хакатона {idx}/{len(hackathons_list)}"
+            )
+            time.sleep(SCRAPE_DELAY_SECONDS)
+
     logger.info("Оркестрацію успішно завершено.")
 
 if __name__ == "__main__":

@@ -78,19 +78,61 @@ async def start_training(request: Request, background_tasks: BackgroundTasks, pa
 
 @router.get("/training/status")
 async def training_status():
+    """Поточна позиція і ЦІЛЬ обсягу даних (етап 25 PLAN_64).
+
+    Ключі `hackathons_collected` / `is_running` лишаються — їх споживає
+    `src/ui/templates/training.html`. Додано лічильник «зібрано X,
+    потрібно ще ~Y»: ціль походить з `config/data_target.py` (бутстрап
+    PR-AUC, див. `docs/DATA_TARGET.md`), тому число-ціль і поточне значення
+    завжди в одному місці.
+    """
+    from config.data_target import TARGET_PROJECTS
+
+    hackathons = projects = positives = None
+    con = None
     try:
-        import duckdb
         con = get_connection(read_only=True)
-        count = con.execute("SELECT COUNT(*) FROM hackathons").fetchone()[0]
-        AppState.set_count(count)
-        con.close()
+        hackathons = con.execute("SELECT COUNT(*) FROM hackathons").fetchone()[0]
+        projects = con.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+        positives = con.execute(
+            "SELECT COUNT(*) FROM projects WHERE award_type IN ('grand','track')"
+        ).fetchone()[0]
+        AppState.set_count(hackathons)
     except Exception as e:
         import traceback
         traceback.print_exc()
         logger.error(f"Error in training_status: {e}")
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+    if hackathons is None:
+        hackathons = AppState.get_count()
+
+    if projects is None:
+        remaining = None
+        target_reached = False
+        message = "позицію не вдалося визначити (помилка читання БД)"
+    else:
+        remaining = max(0, TARGET_PROJECTS - projects)
+        target_reached = projects >= TARGET_PROJECTS
+        message = (f"зібрано {projects}, потрібно ще ~{remaining} "
+                   f"(ціль {TARGET_PROJECTS} проєктів)")
+
     return JSONResponse({
-        "hackathons_collected": AppState.get_count(),
-        "is_running": _ingestion_active
+        # ── сумісність з UI (training.html) ──
+        "hackathons_collected": hackathons,
+        "is_running": _ingestion_active,
+        # ── лічильник цілі (етап 25) ──
+        "projects_collected": projects,
+        "positives": positives,
+        "target_projects": TARGET_PROJECTS,
+        "projects_remaining": remaining,
+        "target_reached": target_reached,
+        "message": message,
     })
 
 

@@ -55,7 +55,7 @@ class TestFeatureStore:
             "team_size": [2] * 10,
             "is_winner": [0] * 10
         })
-        mock_con.execute.return_value.fetch_arrow_table.return_value.to_pandas.return_value = df
+        mock_con.execute.return_value.fetchdf.return_value = df
         mock_connect.return_value = mock_con
         
         fs = LightweightFeatureStore()
@@ -77,9 +77,9 @@ class TestFeatureSelectionSSSOT:
     @patch("src.ml.feature_store.duckdb.connect")
     def test_training_query_uses_sssot_columns_in_order(self, mock_connect):
         mock_con = MagicMock()
-        mock_con.execute.return_value.fetch_arrow_table.return_value.to_pandas.return_value = (
-            pd.DataFrame()
-        )
+        # Реальний шлях — `fetchdf()` (див. докстрінг у feature_store):
+        # `pyarrow` немає в залежностях, і `fetch_arrow_table` падав би.
+        mock_con.execute.return_value.fetchdf.return_value = pd.DataFrame()
         mock_connect.return_value = mock_con
 
         with patch.object(LightweightFeatureStore, "_monitor_data_quality"):
@@ -117,3 +117,63 @@ class TestFeatureSelectionSSSOT:
 
         assert validate_columns(list(ML_FEATURES)) == []
         assert validate_columns(["nope_1", "nope_2"]) == ["nope_1", "nope_2"]
+
+
+def test_get_training_data_on_real_db_without_pyarrow(tmp_path):
+    """Реальний (НЕ мокований) шлях завантаження навчальних даних.
+
+    Зловлений баг етапа 25: `get_training_data()` викликав
+    `fetch_arrow_table()`, а `pyarrow` НЕМАЄ в жодному файлі залежностей —
+    отже функція падала з `ModuleNotFoundError` при **кожному** виклику, тобто
+    головний шлях завантаження даних для навчання був неробочим.
+
+    Моки це ХОВАЛИ: попередні тести підміняли `fetch_arrow_table`, тому
+    зелений прогін нічого не говорив про реальний стан. Тут — справжній
+    DuckDB-файл, справжній SQL, жодного підмінювання шляху читання.
+    """
+    import duckdb
+
+    from src.db import MIGRATIONS
+
+    db = tmp_path / "fs.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
+    for migration in MIGRATIONS:
+        con.execute(migration)
+    con.execute(
+        """INSERT INTO projects (id, hackathon_id, title, description, is_winner,
+                                project_url, award_type)
+           VALUES ('p1', 'h1', 'T', 'Достатньо довгий опис проєкту', TRUE,
+                   'https://devpost.com/software/x', 'track')"""
+    )
+    con.execute(
+        """INSERT INTO features (project_id, uses_sponsor_tech, tech_count,
+                                has_social_angle, description_length, novelty_score,
+                                has_github, readme_length, commit_count_48h,
+                                sponsor_challenge_match, has_video_demo,
+                                competition_density, prize_numeric,
+                                semantic_pca_1, semantic_pca_2, semantic_pca_3,
+                                github_stars, github_metrics_available)
+           VALUES ('p1', TRUE, 5, FALSE, 30, 0.5, TRUE, NULL, NULL,
+                   FALSE, FALSE, 1.0, 1000, 0.1, 0.2, 0.3, NULL, FALSE)"""
+    )
+    con.close()
+
+    from src.ml.feature_store import LightweightFeatureStore
+
+    store = LightweightFeatureStore()
+    store.db_path = db          # екземплярний атрибут — підміняємо свідомо
+    df = store.get_training_data()
+
+    assert len(df) == 1, f"очікувався 1 рядок, отримано {len(df)}"
+    assert "is_winner" in df.columns
+    assert list(df["is_winner"]) == [True]
+    # NULL-семантика етапа 24 має дійти до DataFrame як NaN, а не як 0.
+    # `x != x` тут НЕ працює: pandas повертає `NA`, а не `True`, і порівняння
+    # кидає `TypeError: boolean value of NA is ambiguous` — тому `pd.isna`.
+    import pandas as pd
+
+    assert pd.isna(df.loc[0, "readme_length"]), (
+        "readme_length має бути NaN (не знято), а не перетворений на 0"
+    )
+    assert pd.isna(df.loc[0, "github_stars"])
