@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from src.ml.evaluate_model import (
@@ -48,11 +49,13 @@ def test_no_hardcoded_metrics_in_main():
             f"dashboard має читати metrics_history.jsonl"
         )
 
-    # І сам читач має бути підключений
-    assert "read_latest_metrics" in src, (
+    # І сам читач має бути підключений. Етап 34: функція переїхала в
+    # `evaluate_model.format_metrics_for_ui`, щоб routes_ml міг її
+    # імпортувати без циклічного імпорту src.api.main.
+    assert "format_metrics_for_ui" in src, (
         "dashboard не читає metrics_history — значення знову вигадані"
     )
-    assert "_ml_metrics()" in src
+    assert "format_metrics_for_ui()" in src
 
 
 def test_no_hardcoded_trend_in_template():
@@ -251,25 +254,28 @@ def test_read_latest_metrics_skips_corrupt_lines(tmp_path, monkeypatch):
 
 
 def test_dashboard_uses_ml_metrics_helper():
-    """Структурний гард: dashboard викликає `_ml_metrics()`, а не словник."""
+    """Структурний гард: dashboard викликає спільну функцію, не словник."""
     src = (PROJECT_ROOT / "src/api/main.py").read_text(encoding="utf-8")
 
     # `ml_metrics` має заповнюватись викликом функції
-    assert '"ml_metrics": _ml_metrics()' in src, (
+    assert '"ml_metrics": format_metrics_for_ui()' in src, (
         "dashboard знову формує ml_metrics вручну — це і є шлях до хардкоду"
     )
-    # І сама функція має читати історію
-    assert "def _ml_metrics()" in src
+    # Функція живе в evaluate_model (спільна для dashboard і ideas)
+    ev = (PROJECT_ROOT / "src/ml/evaluate_model.py").read_text(encoding="utf-8")
+    assert "def format_metrics_for_ui" in ev
+    # І вона читає історію
+    assert "read_latest_metrics" in ev
 
 
 def test_ml_metrics_honest_when_history_missing(tmp_path, monkeypatch, caplog):
-    """Без даних `_ml_metrics()` повертає «—», а не вигадане число."""
+    """Без даних `format_metrics_for_ui()` повертає «—», а не вигадане число."""
     from config.settings import SETTINGS
-    from src.api.main import _ml_metrics
+    from src.ml.evaluate_model import format_metrics_for_ui
 
     monkeypatch.setattr(SETTINGS, "models_dir", tmp_path)
 
-    m = _ml_metrics()
+    m = format_metrics_for_ui()
     assert m["pr_auc"] == "—"
     assert m["f1"] == "—"
     assert m["recall_at_3"] == "—"
@@ -279,9 +285,9 @@ def test_ml_metrics_honest_when_history_missing(tmp_path, monkeypatch, caplog):
 
 
 def test_ml_metrics_reads_real_values(tmp_path, monkeypatch):
-    """З наявними даними `_ml_metrics()` віддає РЕАЛЬНІ значення."""
+    """З наявними даними `format_metrics_for_ui()` віддає РЕАЛЬНІ значення."""
     from config.settings import SETTINGS
-    from src.api.main import _ml_metrics
+    from src.ml.evaluate_model import format_metrics_for_ui
 
     monkeypatch.setattr(SETTINGS, "models_dir", tmp_path)
     (tmp_path / "metrics_history.jsonl").write_text(
@@ -294,9 +300,224 @@ def test_ml_metrics_reads_real_values(tmp_path, monkeypatch):
         }) + "\n"
     )
 
-    m = _ml_metrics()
+    m = format_metrics_for_ui()
     assert m["pr_auc"] == "0.019"
     assert m["f1"] == "0.215"
     assert m["recall_at_3"] == "0.000"
     assert m["model"] == "logreg_prehoc"
     assert m["updated"] == "2026-12-02"
+
+
+# ── Етап 34: калібрування і чесний відсоток ───────────────────────────
+
+
+def test_calibration_threshold_is_fixed_at_plan_value():
+    """Поріг ECE = 0.10 — той, що запропоновано в плані етапа 34."""
+    from src.ml.evaluate_model import CALIBRATION_ECE_THRESHOLD
+
+    assert CALIBRATION_ECE_THRESHOLD == 0.10
+
+
+def test_calibration_selected_on_calibration_not_on_test():
+    """Метод калібрування обирається НА CALIBRATION, а не на тесті.
+
+    Якщо обирати на тесті — «чи допомогло?» стає самоперевіркою (той
+    самий витік, що виправив етап 32 для `CalibratedClassifierCV`).
+    """
+    from src.ml.evaluate_model import compare_calibration
+
+    rng = np.random.default_rng(0)
+    n = 400
+    X = pd.DataFrame({"f1": rng.normal(0, 1, n), "f2": rng.normal(0, 1, n)})
+    # Частота позитивів РІЗНА у трьох частинах — імітуємо часовий перекіс
+    y = np.zeros(n, dtype=int)
+    y[:160] = (rng.uniform(0, 1, 160) < 0.6).astype(int)   # fit 60%
+    y[160:240] = (rng.uniform(0, 1, 80) < 0.7).astype(int)  # cal 70%
+    y[240:] = (rng.uniform(0, 1, 160) < 0.05).astype(int)   # test 5%
+
+    r = compare_calibration(
+        X.iloc[:160], y[:160],
+        X.iloc[160:240], y[160:240],
+        X.iloc[240:], y[240:],
+    )
+
+    # Вибір має бути зроблено на calibration і задокументований
+    assert r["selected_on_calibration"] in ("none", "isotonic", "sigmoid")
+    assert "ece_on_calibration" in r and "ece_on_test" in r
+    # `applied` — чесне рішення: якщо калібрування шкодить на тесті, його
+    # відкидають, а не застосовують «бо воно краще на calibration»
+    assert r["applied"] in ("none", "isotonic", "sigmoid")
+    if not r["improves_over_none"]:
+        assert r["applied"] == "none"
+
+
+def test_calibration_harmful_is_rejected():
+    """Якщо калібрування ГІРШЕ за «нічого» — воно відкидається.
+
+    Саме це виміряно на реальних даних: isotonic дає ECE 0.48 проти
+    0.127 без калібрування (часовий перекіс 13% -> 63% -> 3%).
+    """
+    from src.ml.evaluate_model import compare_calibration
+
+    rng = np.random.default_rng(1)
+    n = 300
+    X = pd.DataFrame({"f1": rng.normal(0, 1, n)})
+    # Сильно різна частота: cal має високу, test — низьку
+    y = np.zeros(n, dtype=int)
+    y[:150] = (rng.uniform(0, 1, 150) < 0.8).astype(int)
+    y[150:225] = (rng.uniform(0, 1, 75) < 0.9).astype(int)
+    y[225:] = (rng.uniform(0, 1, 75) < 0.05).astype(int)
+
+    r = compare_calibration(
+        X.iloc[:150], y[:150],
+        X.iloc[150:225], y[150:225],
+        X.iloc[225:], y[225:],
+    )
+    # Якщо калібрування не покращує — applied = none (не «ізотонік бо краще»)
+    if not r["improves_over_none"]:
+        assert r["applied"] == "none"
+        assert r["ece_on_test"]["none"] <= min(
+            v for k, v in r["ece_on_test"].items() if k != "none"
+        )
+
+
+def test_not_enough_data_produces_warning_not_confident_number():
+    """Приймання: «мало даних → попередження, НЕ 92%».
+
+    Система не має вигадувати впевненість, якої немає: якщо позитивів
+    замало або CI завширший за оцінку — `enough_data = false` і є
+    `data_warning` із конкретними числами.
+    """
+    from src.ml.evaluate_model import (
+        MIN_TEST_POSITIVES,
+        evaluate_all,
+    )
+
+    results = evaluate_all()
+
+    # На реальних даних позитивів у тесті менше за мінімум
+    assert results["test_positives"] < MIN_TEST_POSITIVES, (
+        "якщо даних достатньо — цей тест треба переписати на інший поріг"
+    )
+    assert results["enough_data"] is False
+    assert results["data_warning"], "мало даних має давати попередження"
+    assert "Недостатньо даних для %" in results["data_warning"]
+    # І попередження містить конкретні числа, а не порожню фразу
+    assert str(MIN_TEST_POSITIVES) in results["data_warning"]
+
+
+def test_ece_above_threshold_is_flagged_as_limitation():
+    """Приймання: ECE > 0.10 → `calibration_ok = false` (явне обмеження).
+
+    План дозволяє два шляхи: ECE ≤ порогу АБО явне обмеження. Тут
+    перевіряється другий: порог неможливо пройти без витоку (калибрування
+    на тесті), тому стан має бути ЧЕСНО задокументований, а не прихований.
+    """
+    from src.ml.evaluate_model import (
+        CALIBRATION_ECE_THRESHOLD,
+        evaluate_all,
+    )
+
+    results = evaluate_all()
+    ece = results["calibration_expected_error"]
+
+    if ece <= CALIBRATION_ECE_THRESHOLD:
+        # Перший шлях: пройшло поріг
+        assert results["calibration_ok"] is True
+    else:
+        # Другий шлях: явне обмеження
+        assert results["calibration_ok"] is False
+        assert results["calibration_threshold"] == CALIBRATION_ECE_THRESHOLD
+        # І метод має бути зафіксований (none = калібрування відкинуто)
+        assert results["calibration_method"] in ("none", "isotonic", "sigmoid")
+
+
+def test_calibration_report_compares_all_methods():
+    """`calibration_report` містить усі три методи для прозорості."""
+    from src.ml.evaluate_model import evaluate_all
+
+    cr = evaluate_all()["calibration_report"]
+    for method in ("none", "isotonic", "sigmoid"):
+        assert method in cr["ece_on_calibration"], f"немає {method} на calibration"
+        assert method in cr["ece_on_test"], f"немає {method} на тесті"
+        assert 0.0 <= cr["ece_on_test"][method] <= 1.0
+
+
+def test_format_metrics_ui_exposes_honesty_flags():
+    """UI-форматування має поля чесності, на які реагує шаблон."""
+    from src.ml.evaluate_model import format_metrics_for_ui
+
+    m = format_metrics_for_ui()
+    for key in ("ece", "ece_ok", "enough_data", "data_warning",
+                "cal_warning", "pr_auc", "recall_at_3"):
+        assert key in m, f"форматування для UI не має поля {key}"
+    assert isinstance(m["ece_ok"], bool)
+    assert isinstance(m["enough_data"], bool)
+
+
+def test_format_metrics_honest_when_history_missing(tmp_path, monkeypatch):
+    """Без даних — чесне «—» і попередження, а не вигадане число."""
+    from config.settings import SETTINGS
+    from src.ml.evaluate_model import format_metrics_for_ui
+
+    monkeypatch.setattr(SETTINGS, "models_dir", tmp_path)
+    m = format_metrics_for_ui()
+
+    assert m["pr_auc"] == "—"
+    assert m["ece"] == "—"
+    assert m["ece_ok"] is False
+    assert m["enough_data"] is False
+    assert m["data_warning"], "без даних теж має бути попередження"
+    assert "Недостатньо даних для %" in m["data_warning"]
+
+
+# ── Шаблон: один знак і попередження ──────────────────────────────────
+
+
+def test_ideas_template_uses_one_decimal():
+    """③ `%` відображається з ОДНИМ знаком після коми.
+
+    `|round|int` — це хардкод-округлення до цілого: «85%» замість
+    «85.4%». Приховувати частину — теж форма неправди про точність.
+    """
+    tpl = (PROJECT_ROOT / "src/ui/templates/ideas.html").read_text(
+        encoding="utf-8"
+    )
+    assert "round|int" not in tpl, "хардкод-округлення до цілого повернулось"
+    # Усі відсотки мають бути з одним знаком
+    assert "|round(1)" in tpl
+    # І жодного цілого округлення в контексті win_probability
+    import re
+
+    assert not re.search(r"win_probability \* 100\)\s*\|\s*round\s*\|", tpl)
+
+
+def test_ideas_template_shows_data_warning():
+    """② Попередження «мало даних» показується ПОРУЧ із відсотком."""
+    tpl = (PROJECT_ROOT / "src/ui/templates/ideas.html").read_text(
+        encoding="utf-8"
+    )
+    assert "score-warning" in tpl, "шаблон не має блоку попередження"
+    assert "Недостатньо даних для %" in tpl
+    # І попередження реагує на поля з format_metrics_for_ui
+    assert "ml_metrics.data_warning" in tpl
+    assert "ml_metrics.ece_ok" in tpl
+
+
+def test_ideas_route_passes_ml_metrics():
+    """Маршрут ідей передає `ml_metrics` у шаблон (інакше попередження
+    не зможе прочитати пороги)."""
+    src = (PROJECT_ROOT / "src/api/routes_ml.py").read_text(encoding="utf-8")
+    assert '"ml_metrics": format_metrics_for_ui()' in src
+    assert "from src.ml.evaluate_model import format_metrics_for_ui" in src
+
+
+def test_dashboard_no_longer_defines_metrics_inline():
+    """④ `main.py` НЕ формує `ml_metrics` вручну — лише викликає
+    спільну функцію (шлях до хардкоду закрито)."""
+    src = (PROJECT_ROOT / "src/api/main.py").read_text(encoding="utf-8")
+    assert '"ml_metrics": format_metrics_for_ui()' in src
+    # Ручне формування словника має зникнути
+    assert '"pr_auc": "0.92"' not in src
+    # `_ml_metrics` більше не існує — вона переїхала в evaluate_model
+    assert "def _ml_metrics" not in src
