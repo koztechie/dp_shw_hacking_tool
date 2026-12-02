@@ -78,9 +78,14 @@ if code == "200" and db_status == "ok":
     sys.exit(0)
 
 if code == "503" and broken == {"ml_model"}:
-    print(f"HTTP 503, але єдина зламана компонента — ml_model "
-          f"({comps['ml_model'].get('details', {}).get('error', '')[:80]})")
-    print("Це ВІДОМА проблема F10: модель-заглушка, лагодить етап 27 PLAN_64.")
+    detail = comps["ml_model"].get("details", {})
+    problems = detail.get("problems") or detail.get("error") or ""
+    print(f"HTTP 503: єдина зламана компонента — ml_model ({str(problems)[:120]})")
+    # Етап 27: стан `absent` більше НЕ критичний (див. /health), тому 503
+    # тепер означає «артефакт Є, але він битий». Див. logs/check_5 — крок
+    # «Артефакти моделі» вже мав би впасти раніше; це про запас на випадок,
+    # коли /health і гейт розійшлися.
+    print("Перевірка: ./venv/bin/python scripts/verify_models.py (logs/check_5).")
     print(f"database={db_status} — база працює, застосунок піднявся.")
     sys.exit(0)
 
@@ -99,7 +104,12 @@ run_step "3. Лінт (ruff)"       ./venv/bin/ruff check src tests
 # які чіпають живий Devpost (див. tests/integration/test_live_markup.py).
 # Живий детектор зміни розмітки запускається окремо: pytest -m requires_api
 run_step "4. Тести + покриття"  ./venv/bin/python -m pytest -q -p no:cacheprovider -m "not requires_api"
-run_step "5. Smoke /health"     smoke_health
+# Етап 27 PLAN_64: верифікація артефактів моделі ПЕРЕД підняттям сервера
+# (антикрихкість: «верифікація перед кожною зупинкою»). `absent` НЕ фейлить —
+# це плановий стан до етапа 31; `invalid` (підмінений/битий артефакт) фейлить —
+# саме це ловить стресор «тест залив прод».
+run_step "5. Артефакти моделі" ./venv/bin/python scripts/verify_models.py
+run_step "6. Smoke /health"     smoke_health
 
 echo "══════════════════ ПІДСУМОК ══════════════════"
 for line in ${SUMMARY[@]+"${SUMMARY[@]}"}; do
