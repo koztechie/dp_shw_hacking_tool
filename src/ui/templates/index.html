@@ -58,12 +58,21 @@
         <div class="ml-metrics">
             <div class="ml-metric">
                 <span class="ml-metric__label">PR-AUC</span>
+                {# Етап 33: значення з metrics_history.jsonl — того самого
+                   файлу, що й docs/MODEL_CARD.md. Раніше тут був хардкод
+                   «ідеального» числа, якого не існувало. #}
                 <span class="ml-metric__value">{{ stats.ml_metrics.pr_auc }}</span>
-                <span class="ml-metric__trend ml-metric__trend--up">▲ 0.03</span>
             </div>
             <div class="ml-metric">
                 <span class="ml-metric__label">F1-Score</span>
                 <span class="ml-metric__value">{{ stats.ml_metrics.f1 }}</span>
+            </div>
+            <div class="ml-metric">
+                <span class="ml-metric__label">Recall@3</span>
+                {# Адже UI показує 3 ідеї — саме ця метрика каже, скільки
+                   переможців вони покривають. Обмежена згори 3/n_positives,
+                   див. docs/MODEL_CARD.md. #}
+                <span class="ml-metric__value">{{ stats.ml_metrics.recall_at_3 }}</span>
             </div>
             <div class="ml-metric">
                 <span class="ml-metric__label">Data Drift</span>
@@ -74,6 +83,14 @@
                 <span class="ml-metric__value">v{{ stats.ml_metrics.version }}</span>
             </div>
         </div>
+        {% if stats.ml_metrics.note %}
+        {# Чесне «даних немає» замість вигаданого числа (етап 33) #}
+        <p class="ml-metrics__note">{{ stats.ml_metrics.note }}</p>
+        {% elif stats.ml_metrics.model and stats.ml_metrics.model != "—" %}
+        <p class="ml-metrics__note">
+            {{ stats.ml_metrics.model }} · оновлено {{ stats.ml_metrics.updated }}
+        </p>
+        {% endif %}
     </section>
 </div>
 {% endblock %}

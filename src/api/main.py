@@ -158,6 +158,67 @@ async def ping():
     return {"status": "ok", "message": "FastAPI is running!"}
 
 
+def _ml_metrics() -> dict:
+    """Реальні ML-метрики для dashboard (етап 33 PLAN_64).
+
+    **Навіщо замість хардкоду:** до етапа тут стояли зафіксовані
+    «ідеальні» числа PR-AUC/F1/drift — яких НЕ існувало: активної моделі
+    не було з етапа 27, а UI показував вигадані відсотки.
+    Неправда в UI = довіра, яку неможливо відновити.
+
+    Тепер значення читаються з того самого `metrics_history.jsonl`, що й
+    `docs/MODEL_CARD.md` — одне джерело правди для dashboard і документа.
+
+    Якщо файлу немає (свіжий клон, CI — `data/` у `.gitignore`), показуємо
+    чесне «—», а не вигадане число: відсутність даних не має виглядати як
+    результат.
+    """
+    from src.ml.evaluate_model import read_latest_metrics
+
+    m = read_latest_metrics()
+    if not m:
+        return {
+            "pr_auc": "—",
+            "f1": "—",
+            "recall_at_3": "—",
+            "drift": "—",
+            "version": "—",
+            "model": "—",
+            "updated": "—",
+            "note": "метрики ще не обчислено (запустіть "
+                    "`python -m src.ml.evaluate_model`)",
+        }
+
+    # Drift: детектор чіпає БД, тож обгортаємо — поломка детектора не
+    # має ламати весь dashboard (антикрихкість: деградація одного
+    # компонента не поширюється на весь запит).
+    try:
+        from src.ml.drift_detector import detect_drift
+
+        drift = "так" if detect_drift() else "ні"
+    except Exception as e:
+        logger.warning(f"Перевірка drift недоступна: {e}")
+        drift = "невідомо"
+
+    try:
+        import sklearn
+
+        version = sklearn.__version__
+    except Exception:
+        version = "?"
+
+    return {
+        "pr_auc": f"{float(m.get('pr_auc', 0)):.3f}",
+        "f1": f"{float(m.get('f1_score', 0)):.3f}",
+        "recall_at_3": f"{float(m.get('recall_at_3', 0)):.3f}",
+        "drift": drift,
+        "version": version,
+        "model": str(m.get("model", "?")),
+        "updated": str(m.get("timestamp", ""))[:10],
+        "note": None,
+    }
+
+
 @app.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
     onboarding_flag = PROJECT_ROOT / "data" / ".onboarding_completed"
@@ -177,12 +238,9 @@ async def dashboard(request: Request):
         "last_updated": datetime.now().strftime("%H:%M:%S"),
         "hackathons_trend": [10, 25, 20, 40, 55, 50, 75],
         "projects_trend": [5, 12, 10, 22, 35, 30, 45],
-        "ml_metrics": {
-            "pr_auc": "0.92",
-            "f1": "0.88",
-            "drift": "1.2%",
-            "version": "1.4.2",
-        },
+        # Етап 33: реальні метрики з metrics_history.jsonl, а не хардкод.
+        # Див. `_ml_metrics()` — там же чесне «—» при відсутності даних.
+        "ml_metrics": _ml_metrics(),
     }
     try:
         import duckdb
