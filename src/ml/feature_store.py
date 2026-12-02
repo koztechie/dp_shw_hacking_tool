@@ -1,3 +1,4 @@
+import hashlib
 import sys
 from pathlib import Path
 from datetime import datetime
@@ -25,23 +26,70 @@ class LightweightFeatureStore:
     def __init__(self):
         self.db_path = DB_PATH
 
+    # Той самий запит і для хешу, і для запису: інакше ми б могли
+    # обчислити хеш за одним набором даних, а записати — за іншим.
+    SNAPSHOT_QUERY = """
+        SELECT f.*, p.is_winner
+        FROM features f
+        JOIN projects p ON f.project_id = p.id
+    """
+
+    @staticmethod
+    def _content_hash(df: pd.DataFrame) -> str:
+        """SHA-256 вмісту датасету — не метаданих.
+
+        **Чому вмісту, а не `count`/`max(scraped_at)` (етап 29):** тільки хеш
+        від самих значень гарантує, що зміна будь-якої клітинки (наприклад,
+        перерахунок `novelty_score`) дасть інший хеш. Статистика може
+        залишитись тією самою, коли дані вже змінились.
+
+        `to_csv(index=False)` — навмисно простий універсальний спосіб:
+        `df.to_parquet()` потребує `pyarrow`, якого НЕМАЄ в жодному файлі
+        залежностей (виміряно в етапі 23), а `hash_pandas_object` не
+        гарантує стабільності між версіями pandas.
+        """
+        payload = df.to_csv(index=False).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
     def snapshot_features(self) -> str:
-        """Створює незмінний Parquet-зліпок поточного стану фіч (Feature Versioning)."""
-        version_id = datetime.now().strftime("%Y%m%d_%H%M%S")
-        file_path = STORE_DIR / f"features_v_{version_id}.parquet"
-        
+        """Parquet-зліпок фіч, що ОНОВЛЮЄТЬСЯ ЛИШЕ при зміні даних (етап 29).
+
+        Раніше кожен виклик створював НОВИЙ файл за часовою міткою
+        (`features_v_YYYYmmdd_HHMMSS.parquet`) — це «копія щоуту», а не
+        версіонування: 11 викликів на тих самих даних дали 11 ідентичних
+        файлів по 179 КБ (виміряно в `data/feature-store/`, липень 2026).
+
+        Тепер назва містить **хеш вмісту**: ті самі дані -> той самий
+        файл (нічого не перестворюється), змінені дані -> новий файл
+        (історія версій зберігається). Дублікати фізично неможливі.
+        """
         try:
             con = duckdb.connect(self.db_path, read_only=True)
-            # Експортуємо джоін фіч та цільової змінної у надшвидкий формат Parquet
-            query = f"""
-                COPY (
-                    SELECT f.*, p.is_winner 
-                    FROM features f 
-                    JOIN projects p ON f.project_id = p.id
-                ) TO '{file_path}' (FORMAT PARQUET);
-            """
-            con.execute(query)
-            logger.info(f"📦 Feature Snapshot створено: {file_path.name}")
+            df = con.execute(self.SNAPSHOT_QUERY).fetchdf()
+
+            if df.empty:
+                logger.warning("⚠️ Feature Snapshot пропущено: датасет порожній")
+                return ""
+
+            digest = self._content_hash(df)
+            file_path = STORE_DIR / f"features_h_{digest[:16]}.parquet"
+
+            if file_path.exists():
+                # Антикрихкість: дані не змінились -> не марнуємо місце і не
+                # ламаємо історію версій дублікатом.
+                logger.info(
+                    f"📦 Feature Snapshot: дані не змінились "
+                    f"(h={digest[:16]}), наявний {file_path.name} не чіпаємо"
+                )
+                return str(file_path)
+
+            # Запис ЧЕРЕЗ COPY, а не `df.to_parquet()`: pyarrow у залежностях
+            # відсутній (етап 23), тож `to_parquet` впав би з
+            # ImportError саме тоді, коли дані вже змінились.
+            con.execute(
+                f"COPY ({self.SNAPSHOT_QUERY}) TO '{file_path}' (FORMAT PARQUET)"
+            )
+            logger.info(f"📦 Feature Snapshot створено: {file_path.name} (h={digest[:16]})")
             return str(file_path)
         except Exception as e:
             logger.error(f"Помилка створення Feature Snapshot: {e}")

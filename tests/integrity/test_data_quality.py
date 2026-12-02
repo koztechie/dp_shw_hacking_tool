@@ -280,6 +280,50 @@ def test_production_data_passes_all_checks():
 
 
 @pytest.mark.skipif(not PROD_DB.exists(), reason="виробничої БД немає (CI)")
+def test_production_features_coverage_is_exact():
+    """Приймання етапа 29: `count(features) == count(projects)`.
+
+    Прямий запит замість ланцюга `check_data_quality` -> перевірка: цей тест
+    відповідає РОВНО на запит плану і одразу показує обидві цифри в разі
+    провалу (а не «1 перевірка впала»).
+
+    Ідемпотентність тут теж: якщо `run_batch_feature_extraction` перервали
+    на половині, цей тест це покаже — перезапуск же доб'є решту (бо
+    `incremental=True` шукає саме проєкти БЕЗ ознак).
+    """
+    con = None
+    try:
+        con = duckdb.connect(str(PROD_DB), read_only=True)
+        n_features = con.execute("SELECT COUNT(*) FROM features").fetchone()[0]
+        n_projects = con.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+        orphans = con.execute(
+            """SELECT COUNT(*) FROM features f
+               LEFT JOIN projects p ON p.id = f.project_id
+               WHERE p.id IS NULL"""
+        ).fetchone()[0]
+        without_features = con.execute(
+            """SELECT COUNT(*) FROM projects p
+               LEFT JOIN features f ON f.project_id = p.id
+               WHERE f.project_id IS NULL"""
+        ).fetchone()[0]
+    except duckdb.Error as e:
+        pytest.skip(f"БД недоступна (запущений скрейп?): {e}")
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+    assert n_features == n_projects, (
+        f"features={n_features} != проєктів={n_projects}; "
+        f"без ознак={without_features}, сиріт={orphans}"
+    )
+    assert orphans == 0, f"{orphans} ознак без проєкту"
+    assert without_features == 0, f"{without_features} проєктів без ознак"
+
+
+@pytest.mark.skipif(not PROD_DB.exists(), reason="виробничої БД немає (CI)")
 def test_production_label_rate_is_in_range():
     con = None
     try:
@@ -316,3 +360,93 @@ def test_accepts_zero_cash_prize_text(con):
         "WHERE id = 'h1'"
     )
     assert check_data_quality(con)["ok"]
+
+
+# ── Етап 29: рішення щодо обчислених, але невибраних полів ──────────────
+
+
+def test_unused_features_are_documented_and_excluded_from_ml():
+    """5 полів ЗБЕРІГАЮТЬСЯ, але свідомо НЕ вибрані для ML (крок ②).
+
+    Гард від «тихого» включення: якщо хтось додасть одне з них у
+    `ML_FEATURES` без перенавчання (етапи 30/31), цей тест змусить
+    пройти через документацію в `config/features.py` замість того, щоб
+    ознака тихо з'явилась у навчанні й інференсі.
+    """
+    from config.features import (
+        COMPUTED_BUT_UNUSED,
+        ML_FEATURES,
+        NEVER_POPULATED_COLUMNS,
+    )
+
+    # П'ять — саме стільки, скільки виміряно на етапі 29
+    assert len(COMPUTED_BUT_UNUSED) == 5
+    assert set(COMPUTED_BUT_UNUSED) == {
+        "repo_size",
+        "repo_issues",
+        "days_before_deadline",
+        "prize_per_team",
+        "organizer_reputation",
+    }
+
+    # Жодне з них не може бути у вибраному наборі
+    overlap = set(COMPUTED_BUT_UNUSED) & set(ML_FEATURES)
+    assert not overlap, f"невибрані полі потрапили в ML_FEATURES: {sorted(overlap)}"
+
+    # Мертві колонки — окремий перелік, вони НЕ «ще не додані»
+    assert set(NEVER_POPULATED_COLUMNS) == {"final_score", "has_video"}
+    assert not (set(NEVER_POPULATED_COLUMNS) & set(ML_FEATURES))
+
+
+def test_final_score_is_not_written_anymore():
+    """`final_score` прибрано з INSERT: колонка була ПОРОЖНЯ (0 із 6045).
+
+    Код записував `None` і виглядав як «ми рахуємо підсумкову ознаку» —
+    це оманливо для будь-кого, хто читає INSERT і вирішує, що ознака є.
+    Статичний тест (без БД): перевіряємо сам джерельний код.
+    """
+    import re
+
+    src = Path(__file__).resolve().parents[2] / "src/analyzer/batch_features.py"
+    text = src.read_text(encoding="utf-8")
+    match = re.search(
+        r"INSERT OR REPLACE INTO features \((.*?)\) VALUES", text, re.S
+    )
+    assert match, "не знайдено INSERT INTO features"
+    columns = [c.strip() for c in match.group(1).replace("\n", " ").split(",")]
+    assert "final_score" not in columns, (
+        "final_score повернувся в INSERT, хоча він ніколи не заповнювався"
+    )
+
+
+def test_snapshot_is_content_hashed_not_timestamped():
+    """Паркети НЕ накопичуються: назва містить хеш вмісту, не час (крок ③).
+
+    До етапа 29 кожен виклик створював `features_v_YYYYmmdd_HHMMSS.parquet`
+    — 11 викликів на тих самих даних дали 11 ідентичних файлів.
+    """
+    import re
+
+    from src.ml.feature_store import LightweightFeatureStore
+
+    src = Path(__file__).resolve().parents[2] / "src/ml/feature_store.py"
+    text = src.read_text(encoding="utf-8")
+
+    # Назва файлу: ЛИШЕ хеш вмісту
+    assert 'f"features_h_{digest[:16]}.parquet"' in text, (
+        "назва snapshot має містити хеш вмісту"
+    )
+    # Часова мітка у назві має бути прибрана. Прибираємо коментарі й
+    # рядки docstring — інакше тест ловив би сам опис старої поведінки
+    # (намір зафіксовано, але код вже інший).
+    code_only = re.sub(r"#.*$", "", text, flags=re.M)
+    code_only = re.sub(r'""".*?"""', "", code_only, flags=re.S)
+    assert "strftime" not in code_only, (
+        "часова мітка повернулась у коді — це знову «копія щоуту»"
+    )
+    assert "features_v_" not in code_only
+
+    # Хеш має йти від вмісту, а не від метаданих
+    assert hasattr(LightweightFeatureStore, "_content_hash")
+    assert hasattr(LightweightFeatureStore, "SNAPSHOT_QUERY")
+    assert "to_csv(index=False)" in LightweightFeatureStore._content_hash.__doc__

@@ -71,6 +71,65 @@ ML_FEATURES = {
 FEATURE_TARGET = "is_winner"
 
 
+# ── Обчислені, але НЕ вибрані для ML (етап 29 PLAN_64) ──────────────────
+#
+# `extract_features` обчислює **21** поле, з яких у `ML_FEATURES` потрапляє
+# **16** (решта 3 ознак — `semantic_pca_*` — обчислюються окремо в
+# `batch_features` через PCA, і теж у `ML_FEATURES`). П'ять полів
+# ЗБЕРІГАЮТЬСЯ в таблиці `features`, але модель їх не бачить.
+#
+# **Рішення етапа 29: зберігати, не вибирати.** Обґрунтування:
+#
+#   1. Вони вже обчислюються **безкоштовно** — частина того самого виклику
+#      `extract_features`, який і так виконується. «Перестати рахувати» не
+#      економить нічого, але **втрачає дані**.
+#   2. Видалити їх із БД = втрата без повного перерахунку (а перерахунок
+#      потребує ембеддингів MiniLM).
+#   3. Включати в `ML_FEATURES` можна **лише разом із перенавчанням**
+#      (див. докстрінг вище, етапи 30/35) і **з порівнянням метрик**.
+#      Рішення без навчання — це здогадка, а не рішення.
+#   4. Остаточне рішення про їхню долю належить **етапу 30** («матриця
+#      доступності», `PREHOC_FEATURES` / `ALL_FEATURES`), де ці поля будуть
+#      оцінені в контексті pre-hoc vs post-hoc.
+#
+# Чому саме ці п'ять не потрапили в `ML_FEATURES` (стан на етап 29):
+#
+#   repo_size, repo_issues     метрики репозиторію; `github_stars` уже
+#                              вибрано, а `github_metrics_available` дає
+#                              прапор «чи знято метрики взагалі».
+#   days_before_deadline       час між скрапінгом і дедлайном; може бути
+#                              цінною, але потребує перевірки на витік
+#                              даних (leakage) перед включенням.
+#   prize_per_team             ВИРОБНА ознака: prize_numeric / team_size,
+#                              обидва вже вибрані -> мультиколінеарність.
+#   organizer_reputation       кількість хакатонів організатора.
+#
+# Окремо — дві колонки, які НЕ обчислюються взагалі (задокументовано, щоб
+# ніхто не вважав їх робочими):
+#
+#   final_score    **мертва**: записувалась завжди як `None` (0 із 6045).
+#                  Запис прибрано з `batch_features` в етапі 29; колонка в
+#                  DDL лишена, бо видалення = перестворення таблиці.
+#   has_video      **незаповнювана**: додана міграцією v1 за рекомендацією
+#                  `evolution_engine`, але `extract_features` її не пише —
+#                  завжди FALSE. Не вибирати: `has_video_demo` уже є і вона
+#                  вибрана (схожа ознака).
+COMPUTED_BUT_UNUSED = (
+    "repo_size",
+    "repo_issues",
+    "days_before_deadline",
+    "prize_per_team",
+    "organizer_reputation",
+)
+
+# Колонки `features`, які НІКОЛИ не заповнюються (див. коментарі вище).
+# Їх НЕМАЄ в `ML_FEATURES` свідомо — це не «ще не додані», а «мертві».
+NEVER_POPULATED_COLUMNS = (
+    "final_score",
+    "has_video",
+)
+
+
 def validate_columns(columns) -> list:
     """Повертає список колонок, яких немає в ML_FEATURES (має бути порожнім)."""
     missing = [c for c in columns if c not in ML_FEATURES]
@@ -82,4 +141,12 @@ if __name__ == "__main__":  # швидка самоперевірка: python -m
           f"projects: {len(PROJECT_FEATURE_COLUMNS)})")
     assert len(ML_FEATURES) == len(DB_FEATURE_COLUMNS) + len(PROJECT_FEATURE_COLUMNS)
     assert FEATURE_TARGET not in ML_FEATURES
+    # Етап 29: «обчислені, але не вибрані» не мають перетинатися з ML
+    overlap = set(COMPUTED_BUT_UNUSED) & set(ML_FEATURES)
+    assert not overlap, f"не можуть бути і вибраними, і невибраними: {overlap}"
+    # і не мають бути мертвими
+    dead = set(COMPUTED_BUT_UNUSED) & set(NEVER_POPULATED_COLUMNS)
+    assert not dead, f"мертві колонки не можуть бути в COMPUTED_BUT_UNUSED: {dead}"
+    print(f"Невибраних (зберігаються): {len(COMPUTED_BUT_UNUSED)}; "
+          f"мертвих: {len(NEVER_POPULATED_COLUMNS)}")
     print("OK")
