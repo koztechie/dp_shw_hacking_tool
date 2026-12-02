@@ -29,6 +29,11 @@ DB_FEATURE_COLUMNS = (
     "semantic_pca_2",
     "semantic_pca_3",
     "github_stars",            # int: зірки репозиторію
+    # Етап 24 PLAN_64: чи метрики GitHub ВЗАГАЛІ знято. Без цього прапора
+    # NULL у `readme_length` для моделі не відрізнявся б від «репозиторій є,
+    # але API відповів лімітом» — а це різні ситуації. Місце — в КІНЦІ,
+    # бо порядок ознак фіксує навчання (див. докстрінг вище).
+    "github_metrics_available",  # bool
 )
 
 # Ознаки, які беруться з таблиці `projects`
@@ -55,6 +60,9 @@ ML_FEATURES = {
     "semantic_pca_2": float,
     "semantic_pca_3": float,
     "github_stars": int,
+    # Етап 24: прапор у КІНЦІ групи DB-ознак — бо `ML_FEATURES` будується як
+    # `DB_FEATURE_COLUMNS + PROJECT_FEATURE_COLUMNS`, і порядок має збігатися.
+    "github_metrics_available": bool,
     "likes": int,
     "team_size": int,
 }

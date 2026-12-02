@@ -23,12 +23,17 @@ TABLES = ("hackathons", "projects", "features")
 #  - `v1`/`v3`/`v4`/`v5` — назви міграцій, а не колонки.
 #  - `grand`/`track`/`participation`/`none` — значення переліку
 #    `projects.award_type` (етап 20), а не колонки.
+#  - `no_url`/`not_found`/`invalid_url`/`rate_limited`/`forbidden`/
+#    `fetch_error`/`detail_unavailable`/`not_fetched` — значення
+#    `projects.github_null_reason` (етап 24), а не колонки.
 ALLOWED_NON_COLUMNS = {
     "hackathons", "projects", "features", "predictions", "feedback",
     "experiments", "ai_calls", "audit_log", "prompts", "schema_version",
     "ml_features", "feature_store", "award_type", "end_date",
     "v1", "v3", "v4", "v5",
     "grand", "track", "participation", "none",
+    "no_url", "not_found", "invalid_url", "rate_limited", "forbidden",
+    "fetch_error", "detail_unavailable", "not_fetched",
 }
 
 

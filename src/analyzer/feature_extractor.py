@@ -78,6 +78,27 @@ def calculate_novelty_score(description: str, tech_tags: list, all_projects_desc
         logger.debug(f"Помилка розрахунку novelty_score: {e}")
         return 0.5
 
+def _optional_int(value):
+    """`None`/`NaN` -> `None` (чесний NULL), інше -> `int`.
+
+    Потрібен, бо `pandas` представляє NULL як `NaN`, а `int(nan)` дав би
+    хибне... насправді `int(float('nan'))` кидає `ValueError` — тому без цього
+    хелпера NULL у колонці ламав би генерацію ознак. `0` лишається `0`:
+    це ЛЕГІТИМНЕ значення (порожній README, нуль зірок).
+    """
+    if value is None:
+        return None
+    try:
+        if isinstance(value, float) and value != value:  # NaN
+            return None
+    except Exception:
+        pass
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def extract_features(
     project: dict, hackathon: dict, total_hackathon_projects: int = 1, organizer_count: int = 0
 ) -> dict:
@@ -162,17 +183,27 @@ def extract_features(
         "has_social_angle": has_social,
         "description_length": len(desc),
         "has_github": bool(project.get("github_url")),
-        "readme_length": int(project.get("readme_length") or 0),
-        "commit_count_48h": int(project.get("commit_count_48h") or 0),
+        # Чесний NULL, а не 0 (етап 24 PLAN_64): «не знято» ≠ «нуль».
+        # `int(x or 0)` раніше перетворював None/NaN на 0 і створював хибну
+        # ознаку «нульова якість документації» там, де даних просто немає.
+        "readme_length": _optional_int(project.get("readme_length")),
+        "commit_count_48h": _optional_int(project.get("commit_count_48h")),
         "likes": int(project.get("likes") or 0),
         "team_size": team_size,
         "sponsor_challenge_match": sponsor_challenge_match,
         "has_video_demo": has_video_demo,
         "competition_density": competition_density,
         "prize_numeric": prize_numeric,
-        "github_stars": int(project.get("github_stars") or 0),
-        "repo_size": int(project.get("repo_size") or 0),
-        "repo_issues": int(project.get("repo_issues") or 0),
+        "github_stars": _optional_int(project.get("github_stars")),
+        "repo_size": _optional_int(project.get("repo_size")),
+        "repo_issues": _optional_int(project.get("repo_issues")),
+        # Прапор для моделі (етап 24, крок ④): чи метрики ВЗАГАЛІ знято.
+        # Без нього NULL у `readme_length` не відрізнявся б для моделі від
+        # «репозиторій є, але API відмовив» — а це різні ситуації.
+        "github_metrics_available": (
+            bool(project.get("github_url"))
+            and project.get("github_null_reason") is None
+        ),
         "days_before_deadline": days_before_deadline,
         "prize_per_team": prize_per_team,
         "organizer_reputation": organizer_count,

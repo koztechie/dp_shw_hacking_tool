@@ -10,7 +10,7 @@ from src.scraper.hackathon_list_scraper import fetch_ended_hackathons
 from src.scraper.hackathon_detail_scraper import scrape_hackathon_detail
 from src.scraper.projects_scraper import fetch_hackathon_projects, extract_subdomain
 from src.scraper.project_detail_scraper import scrape_project_detail
-from src.scraper.github_scraper import get_github_metrics
+from src.scraper.github_scraper import TRANSIENT_REASONS, get_github_metrics
 from src.scraper.period_parser import parse_submission_period_detailed
 from src.scraper.url_normalizer import entity_id, normalize_url
 from src.analyzer.award_classifier import classify_award
@@ -24,33 +24,54 @@ STOP_WORDS = ["student", "university", "high school", "internal", "closed"]
 _PROJECT_BASE_COLS = (
     "hackathon_id", "title", "description", "likes", "project_url",
 )
-# ЗБАГАЧЕННЯ: приходять зі сторінки ДЕТАЛЕЙ і з GitHub. Під час збою мережі
-# `scrape_project_detail` повертає `{}` — тоді ці значення були б порожні, і
-# повторний прогін ЗМІВ би відомі дані на невідомі. Тому оновлюємо їх ЛИШЕ
-# коли деталь реально завантажилась. Це те саме правило «невідомо ≠ нуль»
-# (етап 19), тільки на записі.
-_PROJECT_ENRICH_COLS = (
-    "tech_tags", "team_size", "github_url", "demo_url",
-    "is_winner", "prize_track", "award_type",      # трійка мітки — лише разом,
-    "readme_length", "commit_count_48h",           # щоб is_winner/prize_track/award_type
-)                                                   # не розійшлися між собою
+# З ДЕТАЛЬНОЇ СТОРІНКИ: оновлюємо ЛИШЕ коли сторінка реально завантажилась
+# (етап 21). Під час збою `scrape_project_detail` повертає `{}` — інакше
+# повторний прогін змив би відомі дані на невідомі (правило «невідомо ≠ нуль»).
+_PROJECT_DETAIL_COLS = (
+    "tech_tags", "team_size", "demo_url",
+    "is_winner", "prize_track", "award_type",   # трійка мітки — лише разом,
+)                                               # щоб мітки не розійшлися
+
+# З GITHUB API (етап 24 PLAN_64): ОКРЕМА група, бо залежить не від
+# завантаження сторінки, а від успіху самого запиту до GitHub.
+#
+# `github_url` теж у цій групі — свідомо. Якби він оновлювався разом із
+# деталями, то при ліміті API могла б виникнути пара «новий URL + метрики
+# СТАРОГО репозиторію», або «порожній URL + наявні метрики» — і друге прямо
+# порушує приймання `github_url IS NULL AND readme_length > 0 -> 0`.
+#
+# Група оновлюється лише коли запит НЕ вдався тимчасово (ліміт/мережа):
+# тоді лишаємо старі значення, бо «не знято» ≠ «нуль». Відсутність репозиторію
+# (404/немає URL) — це відповідь, а не збій, і тоді ми пишемо чесні NULL.
+_PROJECT_GITHUB_COLS = (
+    "github_url", "readme_length", "commit_count_48h",
+    "github_stars", "repo_size", "repo_issues", "github_null_reason",
+)
 
 _PROJECT_INSERT_COLS = (
     "id", "hackathon_id", "title", "description", "tech_tags",
     "team_size", "likes", "github_url", "demo_url", "is_winner",
     "prize_track", "award_type", "win_score", "readme_length",
-    "commit_count_48h", "project_url", "scraped_at",
+    "commit_count_48h", "github_stars", "repo_size", "repo_issues",
+    "github_null_reason", "project_url", "scraped_at",
 )
 
 
-def _project_upsert_sql(detail_ok: bool) -> str:
+def _project_upsert_sql(detail_ok: bool, github_write: bool) -> str:
     """`INSERT ... ON CONFLICT (id) DO UPDATE` для проєктів.
 
-    Дві версії — не дві копії коду: ті самі колонки INSERT, різний набір
-    оновлень. `detail_ok=False` означає «сторінку деталей не вдалося
-    завантажити» (не «даних немає»), тож збагачення лишається як є.
+    Не дві-чотири копії коду, а один генератор: ті самі колонки INSERT,
+    різний набір оновлень. Три реальні комбінації (див. `_PROJECT_UPSERT`):
+
+        деталі не завантажились  -> лишаємо і деталі, і метрики GitHub
+        деталі є, GitHub відповів -> оновлюємо все
+        деталі є, ліміт GitHub    -> оновлюємо деталі, метрики лишаємо
     """
-    update_cols = _PROJECT_BASE_COLS + (_PROJECT_ENRICH_COLS if detail_ok else ())
+    update_cols = list(_PROJECT_BASE_COLS)
+    if detail_ok:
+        update_cols += _PROJECT_DETAIL_COLS
+    if github_write:
+        update_cols += _PROJECT_GITHUB_COLS
     assignments = ", ".join(f"{c} = excluded.{c}" for c in update_cols)
     placeholders = ", ".join(["?"] * (len(_PROJECT_INSERT_COLS) - 1)) + ", current_timestamp"
     # `now()`, а НЕ `current_timestamp`: у `DO UPDATE SET` DuckDB трактує
@@ -63,7 +84,11 @@ def _project_upsert_sql(detail_ok: bool) -> str:
 
 
 # Готові запити: будуємо один раз, а не на кожен проєкт
-_PROJECT_UPSERT = {True: _project_upsert_sql(True), False: _project_upsert_sql(False)}
+_PROJECT_UPSERT = {
+    (d, g): _project_upsert_sql(d, g)
+    for d in (True, False)
+    for g in (True, False)
+}
 
 
 def _process_single_project(p: dict, h_id: str) -> dict:
@@ -79,8 +104,21 @@ def _process_single_project(p: dict, h_id: str) -> dict:
     # але поле порожнє»: у першому випадку ми НІЧОГО не знаємо про збагачення.
     detail_ok = bool(pdetail)
 
-    github_url = pdetail.get("github_url", "")
-    github = get_github_metrics(github_url) if github_url else {}
+    if detail_ok:
+        github_url = pdetail.get("github_url") or ""
+        # Порожній URL теж іде в скрапер: той поверне `no_url`, а це ВІДПОВІДЬ
+        # («репозиторію немає»), а не збій — тоді метрики чесно NULL.
+        github = get_github_metrics(github_url)
+    else:
+        # Сторінку не завантажили -> URL невідомий. API не викликаємо (квота
+        # на порожнє) і групу GitHub НЕ оновлюємо — лишаємо як є.
+        github_url = ""
+        github = {"null_reason": "detail_unavailable"}
+
+    # Тимчасовий збій (ліміт/мережа) не має змивати відомі метрики на NULL:
+    # «не знято» ≠ «нуль». Відсутність репозиторію (404/немає URL) — це
+    # відповідь, і тоді група оновлюється чесними NULL.
+    github_write = detail_ok and github.get("null_reason") not in TRANSIENT_REASONS
 
     tech_tags = pdetail.get("tech_tags") or p.get("tech_tags", [])
     is_winner = p.get("is_winner", False) or (pdetail.get("prize_track") is not None)
@@ -96,10 +134,15 @@ def _process_single_project(p: dict, h_id: str) -> dict:
         "demo_url": pdetail.get("demo_url"),
         "is_winner": is_winner,
         "prize_track": pdetail.get("prize_track"),
-        "readme_length": github.get("readme_length", 0),
-        "commit_count": github.get("commit_count_48h", 0),
+        "readme_length": github.get("readme_length"),
+        "commit_count_48h": github.get("commit_count_48h"),
+        "github_stars": github.get("github_stars"),
+        "repo_size": github.get("repo_size"),
+        "repo_issues": github.get("repo_issues"),
+        "github_null_reason": github.get("null_reason"),
         "url": p_url,
         "detail_ok": detail_ok,
+        "github_write": github_write,
     }
 
 def run_full_ingestion(max_pages: int = 50, hackathons: list[dict] | None = None):
@@ -257,7 +300,7 @@ def run_full_ingestion(max_pages: int = 50, hackathons: list[dict] | None = None
                                 # НЕ чіпається — збій мережі не змиває відомі
                                 # дані на порожні (правило «невідомо ≠ нуль»).
                                 con.execute(
-                                    _PROJECT_UPSERT[pd["detail_ok"]],
+                                    _PROJECT_UPSERT[(pd["detail_ok"], pd["github_write"])],
                                     [
                                         pd["id"], h_id, pd["title"], pd["description"],
                                         json.dumps(pd["tech_tags"]), pd["team_size"], pd["likes"],
@@ -266,8 +309,11 @@ def run_full_ingestion(max_pages: int = 50, hackathons: list[dict] | None = None
                                         # Мітка обчислюється в момент запису (етап 20):
                                         # бейдж треку != перемога. Правило — award_classifier.
                                         classify_award(pd["prize_track"], pd["is_winner"]),
-                                        None, pd["readme_length"],
-                                        pd["commit_count"], pd["url"]
+                                        None,  # win_score не заповнюється
+                                        # NULL, а не 0: «не знято» ≠ «нуль» (етап 24)
+                                        pd["readme_length"], pd["commit_count_48h"],
+                                        pd["github_stars"], pd["repo_size"], pd["repo_issues"],
+                                        pd["github_null_reason"], pd["url"]
                                     ]
                                 )
                             except Exception as e:

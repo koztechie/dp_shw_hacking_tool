@@ -138,7 +138,9 @@ class TestAnalyzerExtra:
             "commit_count_48h": 2, "sponsor_challenge_match": 1,
             "has_video_demo": 1, "competition_density": 0.5, "prize_numeric": 500,
             "github_stars": 10, "repo_size": 2048, "repo_issues": 1,
-            "days_before_deadline": 2, "prize_per_team": 250, "organizer_reputation": 5
+            "days_before_deadline": 2, "prize_per_team": 250, "organizer_reputation": 5,
+            # Етап 24: прапор наявності метрик GitHub
+            "github_metrics_available": True
         }
 
         run_batch_feature_extraction()
@@ -148,3 +150,44 @@ class TestAnalyzerExtra:
         mock_con.commit.assert_called_once()
         mock_cleanup.assert_called_once()
         mock_con.close.assert_called_once()
+
+
+def test_features_insert_arity_matches():
+    """Гард: кількість колонок `INSERT` має збігатися з плейсхолдерами.
+
+    Зловлений баг етапа 24: при додаванні `github_metrics_available` я додав
+    колонку, але забув `?`. Юніт-тест НЕ це зловив, бо `con.execute` замоканий
+    MagicMock-ом, який не рахує параметри — і лише справжній прогін (з БД)
+    дав `Parameter argument/count mismatch`. Тому перевіряємо текст запиту
+    статично, без мережі й без БД.
+    """
+    import re
+    from pathlib import Path
+
+    src = Path("src/analyzer/batch_features.py").read_text(encoding="utf-8")
+    match = re.search(
+        r"INSERT OR REPLACE INTO features \((.*?)\) VALUES \((.*?)\)",
+        src, re.S,
+    )
+    assert match, "не знайдено INSERT INTO features — структура змінилась"
+
+    columns = [c.strip() for c in match.group(1).replace("\n", " ").split(",") if c.strip()]
+    placeholders = match.group(2).count("?")
+
+    assert len(columns) == placeholders, (
+        f"{len(columns)} колонок проти {placeholders} плейсхолдерів: "
+        f"insert падатиме на реальній БД"
+    )
+    # І колонки мають існувати в DDL — інакше Binder Error
+    from src.db import MIGRATIONS
+
+    ddl = "\n".join(MIGRATIONS)
+    assert "CREATE TABLE IF NOT EXISTS features" in ddl
+    body = ddl.split("CREATE TABLE IF NOT EXISTS features", 1)[1].split(");", 1)[0]
+    ddl_cols = set(re.findall(r"^\s*([a-z_][a-z0-9_]*)\s", body, re.M))
+    missing = [c for c in columns if c not in ddl_cols]
+    # ALTER-додані колонки не в тілі CREATE — збираємо їх теж
+    for m in re.finditer(rf"ALTER TABLE features ADD COLUMN IF NOT EXISTS (\w+)", ddl):
+        ddl_cols.add(m.group(1))
+    missing = [c for c in columns if c not in ddl_cols]
+    assert not missing, f"колонок немає в DDL features: {missing}"

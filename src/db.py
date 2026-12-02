@@ -383,6 +383,39 @@ MIGRATIONS = [
     DROP INDEX IF EXISTS idx_projects_is_winner;
     DROP INDEX IF EXISTS idx_projects_scraped_at;
     """,
+    # v7: Якість GitHub-даних (етап 24 PLAN_64).
+    #
+    # Правило — «відсутнє ≠ нуль» (те саме, що для цін в етапі 19): `0` для
+    # `readme_length` означає «README порожній», а НЕ «не знято через ліміт».
+    # Раніше невдача (403/404/ліміт) давала нулі, і в ознаку потрапляла
+    # хибна «нульова якість».
+    #
+    # Тому наявні 0 -> NULL + причина; реальні значення дасть перерахунок
+    # (крок ③ етапа) з увімкненим GITHUB_TOKEN. `github_stars`/`repo_size`/
+    # `repo_issues` — НОВІ колонки: раніше вони взагалі не зберігались
+    # (скрапер їх рахував і викидав), тож у `features` були постійними нулями.
+    #
+    # `DEFAULT 0` на цих колонках лишається (DuckDB не дає зняти його через
+    # ALTER) — але єдиний запис у `features` робить `batch_features` і він
+    # передає значення явно, тому випадкового 0 не буде.
+    """
+    ALTER TABLE projects ADD COLUMN IF NOT EXISTS github_stars INTEGER;
+    ALTER TABLE projects ADD COLUMN IF NOT EXISTS repo_size INTEGER;
+    ALTER TABLE projects ADD COLUMN IF NOT EXISTS repo_issues INTEGER;
+    ALTER TABLE projects ADD COLUMN IF NOT EXISTS github_null_reason VARCHAR;
+    ALTER TABLE features ADD COLUMN IF NOT EXISTS github_metrics_available BOOLEAN DEFAULT FALSE;
+
+    UPDATE projects SET readme_length = NULL WHERE readme_length = 0;
+    UPDATE projects SET commit_count_48h = NULL WHERE commit_count_48h = 0;
+    UPDATE projects SET github_null_reason = 'not_fetched'
+     WHERE readme_length IS NULL AND commit_count_48h IS NULL;
+    UPDATE projects SET github_null_reason = 'no_url'
+     WHERE github_url IS NULL OR github_url = '';
+
+    UPDATE features SET readme_length = NULL, commit_count_48h = NULL,
+           github_stars = NULL, repo_size = NULL, repo_issues = NULL;
+    UPDATE features SET github_metrics_available = FALSE;
+    """,
 ]
 
 def reset_training_tables(con) -> dict:
