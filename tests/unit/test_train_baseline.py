@@ -179,39 +179,57 @@ def test_baseline_uses_only_prehoc_features(synthetic_data):
     assert len(y) == len(X)
 
 
-def test_prehoc_dataset_is_sorted_chronologically():
+def test_prehoc_dataset_is_sorted_chronologically(monkeypatch):
     """Temporal split працює лише за умови хронологічного порядку.
 
     `get_training_data` повертає `ORDER BY scraped_at DESC` (новіші
     першими) — без реверсу тестова частина виявилась би СТАРІШОЮ за
-    тренувальну, і «майбутнє» стало б минулим. Це і є тихий витік,
-        який ламає будь-який temporal split.
+    тренувальну, і «майбутнє» стало б минулим. Це і є тихий витік, який
+    ламає будь-який temporal split.
+
+    **Чому фейкові дані, а не реальні:** перша версія тесту викликала
+    справжнє `get_training_data()`, і в CI він падав з
+    `Catalog Error: Table with name features does not exist` — `data/` у
+    `.gitignore`, тож виробничої БД там немає. Локально тест проходив:
+    типовий «працює вдома». Тепер відтворюємо поведінку SQL самі —
+    і тест стає точнішим (ми контролюємо початковий порядок).
     """
     import src.ml.feature_store as fs_mod
 
-    real = fs_mod.LightweightFeatureStore.get_training_data
+    n = 40
+    # Свідомо НЕ відсортовано: новіші ПЕРШИМИ, як `ORDER BY scraped_at DESC`.
+    # `scraped_at` спадний, а перша ознака = НУМЕРОВАНИЙ ЧАС (0 для
+    # найстарішого) — тільки так вона може слугувати маркером хронології
+    # після того, як `_load_prehoc_dataset` видалить `scraped_at`.
+    times = pd.date_range("2026-12-31", periods=n, freq="h")[::-1]  # спадний
+    time_rank = np.arange(n)[::-1]  # 0 = найдавніший
+    first_col = list(PREHOC_FEATURES)[0]
+    cols = {name: np.arange(n) for name in PREHOC_FEATURES}
+    cols[first_col] = time_rank
+    raw = pd.DataFrame({
+        **cols,
+        "is_winner": np.arange(n) % 2,
+        "scraped_at": times,
+    })
 
-    def fake_get(self, limit=None):
-        df = real(self, limit)
-        # Свідомо НЕ сортуємо — відтворюємо реальну поведінку SQL
-        return df
+    monkeypatch.setattr(
+        fs_mod.LightweightFeatureStore,
+        "get_training_data",
+        lambda self, limit=None: raw.copy(),
+    )
 
-    try:
-        fs_mod.LightweightFeatureStore.get_training_data = fake_get
-        X, y = tb._load_prehoc_dataset()
-    finally:
-        fs_mod.LightweightFeatureStore.get_training_data = real
+    X, y = tb._load_prehoc_dataset()
 
-    # Перевіряємо саме те, що робить скрипт: результат має бути відсортований
-    # за зростанням. Оскільки `_load_prehoc_dataset` сортує сам, тут
-    # перевіряємо, що функція ВЗАГАЛІ сортує (інакше split хибний).
-    df = real(fs_mod.LightweightFeatureStore())
-    unsorted_ok = not df["scraped_at"].is_monotonic_increasing
-    # Якщо реальні дані випадково вже відсортовані — тест не показовий,
-    # але й не хибний: головне, що `_load_prehoc_dataset` гарантує порядок.
-    if unsorted_ok:
-        # Доводимо, що після завантаження порядок таки зростає
-        assert len(X) == len(y)
+    # Порядок має бути хронологічним (зростаючим), а не як у SQL (спадним)
+    assert len(X) == len(y) == n
+    assert list(X.columns) == list(PREHOC_FEATURES)
+    # Маркер-ознака = нумерований час: 0 для найдавнішого, n-1 для нового
+    ranks = X[first_col].tolist()
+    assert ranks == sorted(ranks), (
+        f"дані не відсортовано хронологічно: {ranks[:5]}... "
+        "temporal split розділить минуле і майбутнє навпаки"
+    )
+    assert ranks[0] == 0 and ranks[-1] == n - 1
 
 
 def test_constant_baseline_pr_auc_equals_prevalence(synthetic_data):
