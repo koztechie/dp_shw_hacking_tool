@@ -91,24 +91,43 @@
                 {% if idea.win_probability >= 0.75 %}
                     <span class="score-badge score-badge--top">
                         <span class="score-badge__icon">🏆</span>
-                        <span>{{ (idea.win_probability * 100)|round|int }}%</span>
+                        <span>{{ (idea.win_probability * 100)|round(1) }}%</span>
                         <span class="score-badge__label">{{ t('ideas.top_pick') }}</span>
                     </span>
                 {% elif idea.win_probability >= 0.5 %}
                     <span class="score-badge score-badge--high">
                         <span class="score-badge__icon">✅</span>
-                        <span>{{ (idea.win_probability * 100)|round|int }}%</span>
+                        <span>{{ (idea.win_probability * 100)|round(1) }}%</span>
                     </span>
                 {% elif idea.win_probability >= 0.25 %}
                     <span class="score-badge score-badge--medium">
-                        <span>{{ (idea.win_probability * 100)|round|int }}%</span>
+                        <span>{{ (idea.win_probability * 100)|round(1) }}%</span>
                     </span>
                 {% else %}
                     <span class="score-badge score-badge--low">
-                        <span>{{ (idea.win_probability * 100)|round|int }}%</span>
+                        <span>{{ (idea.win_probability * 100)|round(1) }}%</span>
                     </span>
                 {% endif %}
             </div>
+
+            {% if ml_metrics and (ml_metrics.data_warning or not ml_metrics.ece_ok) %}
+            {# Етап 34: система не вигадує впевненість, якої немає.
+               Якщо даних замало АБО калібрування не пройшло поріг —
+               показуємо попередження, а не впевнений відсоток. #}
+            <div class="score-warning" role="status"
+                 style="margin-top: 0.5rem; padding: 0.5rem 0.7rem;
+                        background: rgba(255, 180, 0, 0.12);
+                        border-left: 3px solid #ffb400;
+                        border-radius: 4px; font-size: 0.82rem;
+                        color: var(--color-text-muted); line-height: 1.45;">
+                ⚠️ {{ ml_metrics.data_warning or
+                       'Недостатньо даних для % — показуємо оцінку з інтервалом' }}
+                {% if not ml_metrics.ece_ok %}
+                <br>🎯 {{ ml_metrics.cal_warning or
+                           'Калібрування не відповідає реальності — відсоток є оцінкою для ранжування, не ймовірністю' }}
+                {% endif %}
+            </div>
+            {% endif %}
 
             <div class="score-progress">
                 {% if idea.win_probability >= 0.75 %}
@@ -120,7 +139,7 @@
                 {% else %}
                     {% set fill_class = "score-progress__fill--low" %}
                 {% endif %}
-                <div class="score-progress__fill {{ fill_class }}" style="width: {{ (idea.win_probability * 100)|round|int }}%"></div>
+                <div class="score-progress__fill {{ fill_class }}" style="width: {{ (idea.win_probability * 100)|round(1) }}%"></div>
             </div>
 
             <button id="btn-{{ loop.index }}" class="btn btn-primary btn-generate-techspec" data-prediction-id="{{ prediction_id }}" data-idea-index="{{ loop.index }}" style="width: 100%; background: #f78166; color: white; border: none; padding: 0.8rem; border-radius: 6px; font-weight: bold; cursor: pointer;">

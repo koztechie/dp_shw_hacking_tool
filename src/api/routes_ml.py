@@ -11,6 +11,10 @@ from src.api.core import (
 )
 from src.ui.i18n.system import t
 from src.logger import logger
+# Етап 34 PLAN_64: ті самі метрики, що й на dashboard — щоб попередження
+# про калібрування/мало даних було й тут, де користувач бачить `%`.
+# У evaluate_model, а не в src.api.main — інакше циклічний імпорт.
+from src.ml.evaluate_model import format_metrics_for_ui  # noqa: E402
 from config.settings import DB_PATH, SETTINGS
 from pathlib import Path
 import json
@@ -56,6 +60,8 @@ async def ideas_page(request: Request, prediction_id: str):
             "ideas": valid_ideas,
             "hackathon_url": row[0],
             "workflow": workflow,
+            # Етап 34: пороги чесності для відсотка (див. ideas.html)
+            "ml_metrics": format_metrics_for_ui(),
             "t": t,
         },
     )
