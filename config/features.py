@@ -136,6 +136,81 @@ def validate_columns(columns) -> list:
     return missing
 
 
+# ── Матриця доступності (етап 30 PLAN_64) ───────────────────────────────
+#
+# ГОЛОВНИЙ ЗАХИСТ ВІД «ВИТОКУ ОЗНАК МІЖ ТРЕНУВАННЯМ І ІНФЕРЕНСОМ» —
+# головний клас дефектів цього проєкту.
+#
+# Проблема, яку це знімає: модель навчалась на ознаках з РЕАЛЬНИХ
+# проєктів (де `commit_count_48h`, `github_stars`, `likes` — справжні
+# числа), а на інференсі для НОВОЇ ідеї цих даних ще НЕ ІСНУЄ, тож
+# `scorer` підставляв 0. Модель бачила розподіл «0 = поганий проєкт»
+# під час навчання і «0 = ще не зроблено» під час прогнозу — одне й те
+# саме число, два різних змісти. Саме це й робило передбачення битим.
+#
+# Два набори:
+#
+#   PREHOC_FEATURES  — існують на момент ГЕНЕРАЦІЇ ідеї (до хакатону).
+#                      Це єдине, що `scorer` має підставляти для нових
+#                      ідей. Тільки вони.
+#   POSTHOC_FEATURES — існують ЛИШЕ після подання/хакатону. На інференсі
+#                      їх немає — і вигадувати їх не можна.
+#   ALL_FEATURES     — усе, що вміємо обчислити (ML + невибрані), для
+#                      АНАЛІЗУ ІСТОРІЇ, коли дані вже зібрані.
+#
+# Незмінні (перевіряються в `__main__` і тестами):
+#   PREHOC ∩ POSTHOC = ∅
+#   PREHOC ∪ POSTHOC == ML_FEATURES   (кожна ознака моделі — рівно одна)
+#   PREHOC ⊆ ALL_FEATURES
+#
+# ЧОМУ САМЕ ТАК (виміряно по ознаках `ML_FEATURES`):
+#
+#   PREHOC (12) — опис, теги, трек, призовий фонд, густота, організатор:
+#     uses_sponsor_tech, tech_count, has_social_angle, description_length,
+#     novelty_score, sponsor_challenge_match, competition_density,
+#     prize_numeric, semantic_pca_1..3, team_size
+#
+#   POSTHOC (7) — github, коміти, лайки, демо:
+#     has_github, readme_length, commit_count_48h, github_stars,
+#     github_metrics_available, has_video_demo, likes
+#
+# Окремо: `days_before_deadline`, `prize_per_team`, `organizer_reputation`
+# (див. `COMPUTED_BUT_UNUSED`) — теж PREHOC за часом появи, але їх НЕМАЄ
+# в `ML_FEATURES`, тому вони не потрапляють у `PREHOC_FEATURES`: набір
+# для скорингу — це «pre-hoc **і** відомий моделі», а не «просто pre-hoc».
+PREHOC_FEATURES = (
+    "uses_sponsor_tech",
+    "tech_count",
+    "has_social_angle",
+    "description_length",
+    "novelty_score",
+    "sponsor_challenge_match",
+    "competition_density",
+    "prize_numeric",
+    "semantic_pca_1",
+    "semantic_pca_2",
+    "semantic_pca_3",
+    "team_size",
+)
+
+POSTHOC_FEATURES = (
+    "has_github",
+    "readme_length",
+    "commit_count_48h",
+    "github_stars",
+    "github_metrics_available",
+    "has_video_demo",
+    "likes",
+)
+
+# Усе, що вміємо обчислити: модель (19) + невибрані (5) = 24.
+# Для аналізу історії, коли дані вже зібрані — на відміну від
+# `PREHOC_FEATURES`, який діє ЛИШЕ на момент генерації ідеї.
+ALL_FEATURES = tuple(ML_FEATURES) + tuple(
+    c for c in COMPUTED_BUT_UNUSED if c not in ML_FEATURES
+)
+
+
 if __name__ == "__main__":  # швидка самоперевірка: python -m config.features
     print(f"Ознак: {len(ML_FEATURES)} (features: {len(DB_FEATURE_COLUMNS)}, "
           f"projects: {len(PROJECT_FEATURE_COLUMNS)})")
@@ -147,6 +222,16 @@ if __name__ == "__main__":  # швидка самоперевірка: python -m
     # і не мають бути мертвими
     dead = set(COMPUTED_BUT_UNUSED) & set(NEVER_POPULATED_COLUMNS)
     assert not dead, f"мертві колонки не можуть бути в COMPUTED_BUT_UNUSED: {dead}"
-    print(f"Невибраних (зберігаються): {len(COMPUTED_BUT_UNUSED)}; "
-          f"мертвих: {len(NEVER_POPULATED_COLUMNS)}")
+
+    # Матриця доступності (етап 30)
+    assert not (set(PREHOC_FEATURES) & set(POSTHOC_FEATURES)), (
+        "ознака не може бути й pre-hoc, і post-hoc"
+    )
+    assert set(PREHOC_FEATURES) | set(POSTHOC_FEATURES) == set(ML_FEATURES), (
+        "кожна ознака моделі має бути РІВНО однією з двох"
+    )
+    assert set(PREHOC_FEATURES) <= set(ALL_FEATURES), "PREHOC ⊄ ALL"
+    print(f"Матриця: pre-hoc {len(PREHOC_FEATURES)} + "
+          f"post-hoc {len(POSTHOC_FEATURES)} = {len(ML_FEATURES)} ML; "
+          f"ALL {len(ALL_FEATURES)}")
     print("OK")

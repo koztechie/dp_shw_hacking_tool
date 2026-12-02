@@ -139,6 +139,60 @@ class TestFeatureSelectionSSSOT:
         for critical in ("novelty_score", "semantic_pca_1", "competition_density", "prize_numeric"):
             assert critical in ML_FEATURES
 
+    def test_prehoc_subset_of_all(self):
+        """Приймання етапа 30: `PREHOC ⊆ ALL` + повнота матриці.
+
+        Матриця доступності знімає «витік ознак між тренуванням і
+        інференсом» — головний клас дефектів цього проєкту. Якщо набори
+        розійдуться (наприклад, post-hoc ознака тихо потрапить у PREHOC),
+        scorer почне підставляти для нової ідеї те, чого ще не існує.
+        """
+        from config.features import (
+            ALL_FEATURES,
+            COMPUTED_BUT_UNUSED,
+            ML_FEATURES,
+            POSTHOC_FEATURES,
+            PREHOC_FEATURES,
+        )
+
+        # Головне приймання
+        assert set(PREHOC_FEATURES) <= set(ALL_FEATURES), "PREHOC ⊄ ALL"
+
+        # Повнота: кожна ознака моделі — РІВНО одна з двох
+        assert not (set(PREHOC_FEATURES) & set(POSTHOC_FEATURES)), (
+            "ознака не може бути й pre-hoc, і post-hoc"
+        )
+        assert set(PREHOC_FEATURES) | set(POSTHOC_FEATURES) == set(ML_FEATURES), (
+            "pre-hoc + post-hoc мають покривати ML_FEATURES рівно"
+        )
+
+        # ALL = усе обчислене (модель + невибрані з етапа 29)
+        assert set(ML_FEATURES) <= set(ALL_FEATURES)
+        assert len(ALL_FEATURES) == len(ML_FEATURES) + len(COMPUTED_BUT_UNUSED)
+
+        # Порядок ML_FEATURES зберігається (важливо для навчання)
+        assert list(ALL_FEATURES)[: len(ML_FEATURES)] == list(ML_FEATURES)
+
+        # Жодна ознака не може бути мертвою і водночас активною
+        assert not (set(PREHOC_FEATURES) & set(COMPUTED_BUT_UNUSED)), (
+            "невибрана ознака не може бути в PREHOC"
+        )
+
+    def test_prehoc_is_the_sixteen_the_scorer_needs(self):
+        """Pre-hoc — рівно ті 12, що scorer вміє обчислити для нової ідеї."""
+        from config.features import POSTHOC_FEATURES, PREHOC_FEATURES
+
+        # Ключі, які НЕ можна знати до хакатону — мають бути post-hoc
+        for posthoc in ("has_github", "readme_length", "commit_count_48h",
+                        "github_stars", "likes", "has_video_demo"):
+            assert posthoc in POSTHOC_FEATURES, f"{posthoc} має бути post-hoc"
+            assert posthoc not in PREHOC_FEATURES, f"{posthoc} не може бути pre-hoc"
+
+        # Ключі, які МОЖНА знати до хакатону
+        for prehoc in ("description_length", "tech_count", "prize_numeric",
+                       "competition_density", "sponsor_challenge_match"):
+            assert prehoc in PREHOC_FEATURES
+
     def test_validate_columns_reports_missing(self):
         from config.features import ML_FEATURES, validate_columns
 

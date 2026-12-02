@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 
+import pytest
+
 from src.analyzer import scorer
 
 
@@ -208,3 +210,101 @@ def test_safe_len_edges():
     assert scorer._safe_len([1, 2]) == 2
     assert scorer._safe_len({"a": 1}) == 1
     assert scorer._safe_len(42) == 0
+
+
+# ── Етап 30: scorer не бере post-hoc ознаки для нових ідей ──────────────
+
+
+@patch("src.analyzer.scorer.explain_prediction", return_value="")
+@patch("src.analyzer.scorer.get_counterfactual_advice", return_value=[])
+@patch("src.analyzer.scorer.generate_json_with_failover",
+       return_value={"judge_score": 0.65, "critique": "ok"})
+@patch("src.analyzer.scorer.predict_win_probability")
+def test_scorer_uses_only_prehoc_features(mock_ml, mock_judge, mock_causal, mock_xai):
+    mock_ml.return_value = 0.5  # інакше MagicMock замість float у `confidence`
+    """Приймання етапа 30: `scorer` НЕ бере post-hoc фічі для нових ідей.
+
+    Саме це й робило передбачення битим: модель навчалась на реальних
+    проєктах, де `commit_count_48h`/`github_stars`/`likes` — справжні
+    числа, а на інференсі для нової ідеї їх ще не існувало. Раніше scorer
+    хардкодив їх 0 (чесно) АБО `has_video_demo: True` (брехня: «демо вже
+    є») — і одне й те саме число отримувало два різних змісти.
+
+    Тепер post-hoc ознаки взагалі не потрапляють у словник.
+    """
+    from config.features import POSTHOC_FEATURES, PREHOC_FEATURES
+
+    scorer.score_idea(dict(IDEA), _hackathon())
+
+    features = mock_ml.call_args[0][0]
+    built = set(features)
+
+    # Головне: жодної post-hoc ознаки
+    assert not (built & set(POSTHOC_FEATURES)), (
+        f"scorer підставив post-hoc ознаки для нової ідеї: "
+        f"{sorted(built & set(POSTHOC_FEATURES))}"
+    )
+    # І тільки pre-hoc
+    assert built <= set(PREHOC_FEATURES), (
+        f"поза PREHOC_FEATURES: {sorted(built - set(PREHOC_FEATURES))}"
+    )
+    # Рівно всі pre-hoc (жодної не пропущено — інакше модель отримає 0)
+    assert built == set(PREHOC_FEATURES)
+
+    # Спеціально: раніше тут стояла брехня `has_video_demo: True`
+    assert "has_video_demo" not in features
+    # І `title` — це не ознака, він теж прибраний
+    assert "title" not in features
+
+
+@patch("src.analyzer.scorer.explain_prediction", return_value="")
+@patch("src.analyzer.scorer.get_counterfactual_advice", return_value=[])
+@patch("src.analyzer.scorer.generate_json_with_failover",
+       return_value={"judge_score": 0.65, "critique": "ok"})
+@patch("src.analyzer.scorer.predict_win_probability")
+def test_scorer_features_match_model_schema(mock_ml, mock_judge, mock_causal, mock_xai):
+    mock_ml.return_value = 0.5
+    """Слова́рник scorer'а має рівно ті ознаки, що й `ML_FEATURES`.
+
+    Гард від «тихого розходження»: раніше scorer не імпортував
+    `config.features` узагалі — бракувало `github_metrics_available`, а
+    `title` (не ознака) зайво висів у словнику. Тепер обидва напрямки
+    ловить `build_prehoc_features`.
+    """
+    from config.features import ML_FEATURES
+
+    scorer.score_idea(dict(IDEA), _hackathon())
+
+    features = mock_ml.call_args[0][0]
+    # `title` не ознака; `ML_FEATURES` = PREHOC ∪ POSTHOC, а scorer бере
+    # лише PREHOC — тож звіряємо з PREHOC, а не з ML (див. попередній тест).
+    from config.features import PREHOC_FEATURES
+
+    assert list(features) == list(PREHOC_FEATURES), (
+        "порядок/склад ознак scorer'а розійшовся з config/features.py"
+    )
+    assert set(features) <= set(ML_FEATURES)
+
+
+def test_build_prehoc_features_rejects_unknown_key():
+    """Гард: додав пост-hoc ознаку в scorer — отримав зрозумілу помилку."""
+    with patch.dict("os.environ", {}):
+        values = scorer.build_prehoc_features(dict(IDEA), _hackathon())
+    assert set(values) <= set(
+        __import__("config.features", fromlist=["PREHOC_FEATURES"]).PREHOC_FEATURES
+    )
+
+    # Гілка 1: у словнику ознака, якої НЕМАЄ в PREHOC (додав post-hoc)
+    from config.features import PREHOC_FEATURES
+
+    with patch("src.analyzer.scorer.PREHOC_FEATURES",
+               tuple(k for k in PREHOC_FEATURES if k != "team_size")):
+        with pytest.raises(ValueError, match="поза PREHOC_FEATURES"):
+            scorer.build_prehoc_features(dict(IDEA), _hackathon())
+
+    # Гілка 2: у PREHOC ознака, якої scorer НЕ будує (пропустив) — тоді
+    # модель отримала б 0 замість значення, і це теж витік.
+    with patch("src.analyzer.scorer.PREHOC_FEATURES",
+               PREHOC_FEATURES + ("extra_feature",)):
+        with pytest.raises(ValueError, match="не будує всі PREHOC-ознаки"):
+            scorer.build_prehoc_features(dict(IDEA), _hackathon())
