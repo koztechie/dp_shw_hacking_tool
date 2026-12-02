@@ -69,22 +69,30 @@ except Exception:
     sys.exit(1)
 
 comps = data.get("components", {})
+# Етап 28: статуси ml_model = ok | degraded | untrained | error.
+# `untrained` (моделі немає) і `degraded` (стара модель) — НЕ збої, вони не
+# мають потрапляти у `broken`. Тут ЛИШЕ `error` = «артефакт є, але він
+# битий або не вміє прогнозувати».
 broken = {k for k, v in comps.items()
-          if isinstance(v, dict) and v.get("status") in ("error", "missing")}
+          if isinstance(v, dict) and v.get("status") == "error"}
 db_status = comps.get("database", {}).get("status")
+ml_status = comps.get("ml_model", {}).get("status")
+is_trained = data.get("is_trained")
 
 if code == "200" and db_status == "ok":
-    print(f"HTTP 200, database={db_status}, ml_model={comps.get('ml_model', {}).get('status')}")
+    # `degraded`/`untrained` теж 200, але друкуємо статус, щоб у лозі було
+    # видно НЕ лише «ok», а й «стара модель» / «моделі ще немає».
+    print(f"HTTP 200, database={db_status}, ml_model={ml_status}, "
+          f"is_trained={is_trained}")
     sys.exit(0)
 
 if code == "503" and broken == {"ml_model"}:
     detail = comps["ml_model"].get("details", {})
     problems = detail.get("problems") or detail.get("error") or ""
     print(f"HTTP 503: єдина зламана компонента — ml_model ({str(problems)[:120]})")
-    # Етап 27: стан `absent` більше НЕ критичний (див. /health), тому 503
-    # тепер означає «артефакт Є, але він битий». Див. logs/check_5 — крок
-    # «Артефакти моделі» вже мав би впасти раніше; це про запас на випадок,
-    # коли /health і гейт розійшлися.
+    # Етап 28: 503 для ml_model = `error` (шар 1: файли/підпис, або шар 2:
+    # факт прогнозу). Див. logs/check_5 — крок «Артефакти моделі» мав би
+    # впасти раніше; це про запас, якщо /health і гейт розійшлися.
     print("Перевірка: ./venv/bin/python scripts/verify_models.py (logs/check_5).")
     print(f"database={db_status} — база працює, застосунок піднявся.")
     sys.exit(0)

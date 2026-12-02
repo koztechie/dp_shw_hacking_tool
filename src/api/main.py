@@ -284,6 +284,10 @@ async def health(request: Request):
     health_status = {
         "status": "ok",
         "timestamp": datetime.now().isoformat(),
+        # Етап 28: окреме поле для UI (етап 50 показує «Модель не навчена»).
+        # Початкове значення False — якщо перевірка моделі впаде, ми не можемо
+        # стверджувати, що модель навчена.
+        "is_trained": False,
         "components": {
             "database": {"status": "unknown"},
             "ml_model": {"status": "unknown"},
@@ -295,6 +299,10 @@ async def health(request: Request):
         "metrics": {"hackathons": 0, "projects": 0, "predictions": 0},
     }
     critical_failures = []
+    # Компоненти, що ПРАЦЮЮТЬ, але гірше за очікуване (наприклад, «стара
+    # модель»). Вони НЕ дають 503, але піднімають загальний статус до
+    # `degraded` — щоб моніторинг бачив розбіжність, а не «ok».
+    degraded_components = []
 
     try:
         con = get_connection(read_only=True)
@@ -320,49 +328,58 @@ async def health(request: Request):
         }
         critical_failures.append("database")
 
-    # Перевірка артефактів (етап 27) — ТОЙ САМИЙ код, що й у гейті
-    # (`scripts/verify_models.py`). Раніше /health робив власний
-    # `joblib.load` без перевірки розміру й HMAC, тож міг сказати «ok»
-    # про файл, який гейт вважав би підміненим (і навпаки).
+    # Перевірка моделі (етап 28) — `check_model_health` робить ТРИ шари:
+    # файли (етап 27) + ФАКТИЧНИЙ predict на мікро-тензорі + звірку
+    # `feature_names` із `ML_FEATURES`. Раніше /health міг сказати «ok»,
+    # бо дивився лише на наявність валідного файлу — а модель може
+    # вантажитись і падати на прогнозі. Неправдивий health-check гірший
+    # за його відсутність, тому далі ЛИШЕ чесні статуси.
+    #
+    #   ok         усі три шари пройдені                      -> 200
+    #   degraded   стара модель (інші ознаки): працює, але    -> 200 + загальний
+    #              не бачить нових колонок                      статус degraded
+    #   untrained  моделі немає — плановий стан до етапа 31    -> 200
+    #   error      артефакт Є, але битий/не вміє прогнозувати  -> 503
     try:
         from config.settings import SETTINGS
-        from src.ml.artifact_guard import verify_active_artifacts
+        from src.ml.predictor import check_model_health
 
-        mv = verify_active_artifacts(SETTINGS.models_dir)
+        mh = check_model_health(SETTINGS.models_dir)
     except Exception as e:
-        mv = {"status": "invalid", "problems": [f"{type(e).__name__}: {e}"],
-              "artifacts": {}}
+        mh = {"status": "error", "is_trained": False, "probe": None,
+              "problems": [f"{type(e).__name__}: {e}"], "artifacts": {}}
 
-    if mv["status"] == "ok":
-        art = mv["artifacts"].get("best_model.pkl", {})
-        health_status["components"]["ml_model"] = {
-            "status": "ok",
-            "details": {
-                "size_mb": round(art.get("size", 0) / (1024 * 1024), 2),
-                "signature": art.get("signature"),
-                "detail": art.get("detail"),
-            },
-        }
-    elif mv["status"] == "absent":
-        # Плановий стан до етапа 31: сервіс працює, просто не вміє
-        # прогнозування. Ховати це за 503 = хибне «здоров'я»: саме так
-        # /health і повертав 503 на тестовій заглушці (F10).
-        # КРИТИЧНО лишається випадок `invalid` — там артефакт Є, але битий.
-        health_status["components"]["ml_model"] = {
-            "status": "missing",
-            "details": {
-                "error": "активної моделі ще немає (етап 31 PLAN_64)",
-                "critical": False,
-                "hint": "scripts/verify_models.py --require-model для гейту, "
-                        "де модель обов'язкова",
-            },
-        }
-    else:
-        health_status["components"]["ml_model"] = {
-            "status": "error",
-            "details": {"problems": mv["problems"]},
-        }
+    # `is_trained` — окреме булеве поле для UI (етап 50 показує
+    # «Модель не навчена»). Воно НЕ дублює критичність: `false` відповідає
+    # на питання «чи є працююча модель», а не «чи зламаний сервіс».
+    health_status["is_trained"] = bool(mh.get("is_trained"))
+
+    ml_status = mh["status"]
+    ml_details = {"problems": mh.get("problems") or [], "hint": None}
+    if mh.get("probe"):
+        ml_details.update(mh["probe"])
+    art = (mh.get("artifacts") or {}).get("best_model.pkl") or {}
+    if art:
+        ml_details["size_mb"] = round(art.get("size", 0) / (1024 * 1024), 2)
+        ml_details["signature"] = art.get("signature")
+    if ml_status == "untrained":
+        ml_details["hint"] = (
+            "scripts/verify_models.py --require-model — для гейту, де модель "
+            "обов'язкова; навчання: етап 31 PLAN_64"
+        )
+
+    health_status["components"]["ml_model"] = {
+        "status": ml_status,
+        "details": ml_details,
+    }
+
+    # КРИТИЧНО лишається ЛИШЕ `error` (артефакт є, але він битий).
+    # `untrained` і `degraded` — не критичні: сервіс працює, і ховати їх за
+    # 503 означало б хибне «здоров'я» (саме так F10 видавав 503 на заглушці).
+    if ml_status == "error":
         critical_failures.append("ml_model")
+    elif ml_status == "degraded":
+        degraded_components.append("ml_model")
 
     try:
         import httpx
@@ -434,6 +451,12 @@ async def health(request: Request):
             else "degraded"
         )
         health_status["critical_failures"] = critical_failures
+    elif degraded_components:
+        # Немає аварій, але є компоненти, що працюють гірше за очікуване
+        # (наприклад, «стара модель»). 503 тут БУВ би неправдою: сервіс
+        # відповідає, БД працює, прогнози ідуть — просто не на всіх ознаках.
+        health_status["status"] = "degraded"
+        health_status["degraded_components"] = degraded_components
 
     return JSONResponse(
         health_status, status_code=503 if health_status["status"] == "critical" else 200
