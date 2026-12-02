@@ -191,3 +191,38 @@ def test_features_insert_arity_matches():
         ddl_cols.add(m.group(1))
     missing = [c for c in columns if c not in ddl_cols]
     assert not missing, f"колонок немає в DDL features: {missing}"
+
+
+def test_batch_backfill_is_idempotent():
+    """Ідемпотентність backfill — ДВА обов'язкові рівні (етап 29 PLAN_64).
+
+    Приймання: «ідемпотентний батч витримує переривання (перезапуск =
+    той самий результат)». Це властивість коду, а не одного прогону, тому
+    перевіряємо статично (без БД і без ембеддингів):
+
+      1. `INSERT OR REPLACE` — повторна вставка ОНОВЛЮЄ, а не дублює;
+      2. `incremental` за замовчуванням True — перезапуск шукає ЛИШЕ
+         проєкти без ознак, тобто продовжує з того самого місця.
+
+    Якщо хтось змінить `INSERT OR REPLACE` на `INSERT`, перезапуск почне
+    падати на дублікаті PK — а саме це ламає обіцянку «перезапуск =
+    той самий результат».
+    """
+    from pathlib import Path as _Path
+
+    src = _Path("src/analyzer/batch_features.py").read_text(encoding="utf-8")
+
+    assert "INSERT OR REPLACE INTO features" in src, (
+        "INSERT OR REPLACE замінено: перезапуск створюватиме дублікати "
+        "або падатиме на PRIMARY KEY"
+    )
+    assert "def run_batch_feature_extraction(incremental: bool = True)" in src, (
+        "incremental має бути True за замовчуванням — інакше кожен запуск "
+        "перераховуватиме ВСІ хакатони"
+    )
+    # Шукання саме проєктів без ознак — це і є «продовження з того місця»
+    assert "LEFT JOIN features f ON p.id = f.project_id" in src
+    assert "WHERE f.project_id IS NULL" in src
+    # Кожен хакатон — окремий транзакт: переривання не втрачає ПОВНІСТЮ
+    # оброблений хакатон (антикрихкість на рівні батча)
+    assert "BEGIN" in src and "ROLLBACK" in src and "con.commit()" in src

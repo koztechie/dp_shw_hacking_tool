@@ -20,6 +20,31 @@ def safe_nan_to_none(df):
 
 @memory_guard.memory_aware(task_name="Batch Feature Extraction")
 def run_batch_feature_extraction(incremental: bool = True):
+    """Ідемпотентний батчовий backfill ознак (етап 29 PLAN_64).
+
+    **Ідемпотентність** (перезапуск = той самий результат) забезпечують ДВА
+    рівні, обидва обов'язкові:
+
+      1. `incremental=True` — обробляються ЛИШЕ хакатони, де є проєкти без
+         ознак. Переривання на половині не втрачає прогрес: перезапуск
+         знайде ту саму «хвостову» частину і доб'є її.
+      2. `INSERT OR REPLACE` (а не `INSERT`) — повторна вставка того самого
+         `project_id` ОНОВЛЮЄ рядок, а не дублює. Тобто навіть повний
+         перерахунок (`incremental=False`) не збільшить кількість рядків.
+
+    **Чому НЕ 2 ядра (рішення етапа 29):** план пропонував паралелізм для
+    прискорення. Виміряно: це не потрібно, бо
+
+      * backfill уже завершено (6045 із 6045 проєктів мають ознаки);
+      * при майбутньому скрейпі `incremental` обробляє ЛИШЕ нові проєкти —
+        це хвилини, а не години;
+      * DuckDB не любить паралельний ЗАПИС з кількох процесів (лок на
+        файлі), тож «2 ядра» означали б або послідовність, або мерехтіння
+        помилок — ускладнення без виграшу (YAGNI).
+
+    Паралелізм варто повертати лише за виміряним вузьким місцем: якщо
+    черговий скрейп реально потребуватиме годин на одному ядрі.
+    """
     con = get_connection()
     try:
         if incremental:
@@ -104,17 +129,24 @@ def run_batch_feature_extraction(incremental: bool = True):
                         p_dict = p.to_dict()
                         f = extract_features(p_dict, h_dict, total_projects, org_rep)
 
+                        # Етап 29 PLAN_64: `final_score` прибрано з INSERT.
+                        # Колонка існує в DDL, але записувалась ЗАВЖДИ як
+                        # `None` (виміряно: 0 із 6045 заповнених) — код виглядав
+                        # як «ми рахуємо підсумкову ознаку», але не рахував її.
+                        # Це оманливо: читач міг вирішити, що ознака є.
+                        # Колонку в DDL лишаємо (видалення колонки в DuckDB =
+                        # перестворення таблиці), але вона більше не імітує роботу.
                         con.execute(
                             """
                             INSERT OR REPLACE INTO features (
                                 project_id, uses_sponsor_tech, tech_count, has_social_angle,
                                 description_length, novelty_score, has_github, readme_length,
-                                commit_count_48h, final_score, sponsor_challenge_match,
+                                commit_count_48h, sponsor_challenge_match,
                                 has_video_demo, competition_density, prize_numeric,
                                 semantic_pca_1, semantic_pca_2, semantic_pca_3, github_stars,
                                 repo_size, repo_issues, days_before_deadline, prize_per_team, organizer_reputation,
                                 github_metrics_available
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                             [
                                 p_dict["id"],
@@ -126,7 +158,6 @@ def run_batch_feature_extraction(incremental: bool = True):
                                 f["has_github"],
                                 f["readme_length"],
                                 f["commit_count_48h"],
-                                None,
                                 f["sponsor_challenge_match"],
                                 f["has_video_demo"],
                                 f["competition_density"],

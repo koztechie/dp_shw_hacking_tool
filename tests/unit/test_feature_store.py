@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pandas as pd
 from unittest.mock import patch, MagicMock
 from src.ml.feature_store import LightweightFeatureStore
@@ -8,25 +10,50 @@ class TestFeatureStore:
     @patch("src.ml.feature_store.duckdb.connect")
     @patch("src.ml.feature_store.STORE_DIR")
     def test_snapshot_features_success(self, mock_store_dir, mock_connect):
+        """Етап 29: два виклики `execute` — читання для хешу і запис COPY."""
         mock_con = MagicMock()
         mock_connect.return_value = mock_con
-        mock_store_dir.__truediv__.return_value = MagicMock()
-        
+        # Без явного DataFrame мок повертав би MagicMock, чий `empty` —
+        # truthy, і `snapshot_features` вирішив би «датасет порожній».
+        mock_con.execute.return_value.fetchdf.return_value = pd.DataFrame(
+            {"project_id": ["p1"], "is_winner": [True]}
+        )
+        # І та сама пастка для `exists()`: MagicMock теж truthy => «файл уже
+        # є» => код повернувся б рано, ніколи не виконавши COPY.
+        mock_store_dir.__truediv__.return_value.exists.return_value = False
+
         fs = LightweightFeatureStore()
         path = fs.snapshot_features()
-        
+
         assert path != ""
-        mock_con.execute.assert_called_once()
+        # 1) SELECT для обчислення хеша, 2) COPY для запису
+        assert mock_con.execute.call_count == 2
+        assert "COPY" in mock_con.execute.call_args[0][0]
         mock_con.close.assert_called_once()
 
     @patch("src.ml.feature_store.duckdb.connect")
     def test_snapshot_features_error(self, mock_connect):
         mock_connect.side_effect = Exception("Copy failed")
-        
+
         fs = LightweightFeatureStore()
         path = fs.snapshot_features()
-        
+
         assert path == ""
+
+    @patch("src.ml.feature_store.duckdb.connect")
+    @patch("src.ml.feature_store.STORE_DIR")
+    def test_snapshot_features_skips_empty_dataset(self, mock_store_dir, mock_connect):
+        """Порожній датасет -> не створюємо порожній паркет (етап 29)."""
+        mock_con = MagicMock()
+        mock_connect.return_value = mock_con
+        mock_store_dir.__truediv__.return_value = MagicMock()
+        mock_con.execute.return_value.fetchdf.return_value = pd.DataFrame()
+
+        path = LightweightFeatureStore().snapshot_features()
+
+        assert path == ""
+        # Лише читання для хешу; COPY не виконується
+        assert mock_con.execute.call_count == 1
 
     @patch("src.ml.feature_store.duckdb.connect")
     @patch("src.ml.feature_store.sentry_sdk")
@@ -177,3 +204,134 @@ def test_get_training_data_on_real_db_without_pyarrow(tmp_path):
         "readme_length має бути NaN (не знято), а не перетворений на 0"
     )
     assert pd.isna(df.loc[0, "github_stars"])
+
+
+# ── Етап 29: паркети оновлюються ЛИШЕ при зміні даних ───────────────────
+
+
+class TestSnapshotHashing:
+    """Хеш вмісту замість копії щоуту за часовою міткою.
+
+    До етапа 29 кожен виклик `snapshot_features()` створював НОВИЙ файл
+    `features_v_YYYYmmdd_HHMMSS.parquet` — 11 викликів на тих самих даних
+    дали 11 ідентичних файлів по 179 КБ (виміряно). Тепер назва містить
+    хеш вмісту: ті самі дані -> той самий файл.
+
+    Тести працюють зі СПРАВЖНІМ DuckDB і СПРАВЖНІМ записом на диск — моки
+    тут би нічого не перевірили (бо саме і в тому, що файл НЕ створюється
+    вдруге).
+    """
+
+    @staticmethod
+    def _make_db(path, prize=1000):
+        import duckdb
+
+        from src.db import MIGRATIONS
+
+        con = duckdb.connect(str(path))
+        con.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
+        for m in MIGRATIONS:
+            con.execute(m)
+        con.execute(
+            """INSERT INTO hackathons (id, title, url, prize_total)
+               VALUES ('h1', 'H', 'https://devpost.com/software/x', ?)""", [str(prize)]
+        )
+        con.execute(
+            """INSERT INTO projects (id, hackathon_id, title, description,
+                                     is_winner, award_type)
+               VALUES ('p1', 'h1', 'T', 'Достатньо довгий опис', TRUE, 'track')"""
+        )
+        con.execute(
+            """INSERT INTO features (project_id, uses_sponsor_tech, tech_count,
+                                     has_social_angle, description_length, novelty_score,
+                                     has_github, sponsor_challenge_match, has_video_demo,
+                                     competition_density, prize_numeric,
+                                     semantic_pca_1, semantic_pca_2, semantic_pca_3,
+                                     github_metrics_available)
+               VALUES ('p1', TRUE, 5, FALSE, 30, 0.5, TRUE, FALSE, FALSE,
+                       1.0, ?, 0.1, 0.2, 0.3, FALSE)""", [prize]
+        )
+        con.close()
+
+    def _store(self, tmp_path, store_dir, prize=1000):
+        db = tmp_path / "snap.duckdb"
+        self._make_db(db, prize=prize)
+        store = LightweightFeatureStore()
+        store.db_path = db
+        return store
+
+    def test_same_data_creates_single_snapshot(self, tmp_path, monkeypatch):
+        """Два виклики на тих самих даних -> один файл, без дублікатів."""
+        import src.ml.feature_store as fs_mod
+
+        store_dir = tmp_path / "store"
+        store_dir.mkdir()
+        monkeypatch.setattr(fs_mod, "STORE_DIR", store_dir)
+
+        store = self._store(tmp_path, store_dir)
+        first = store.snapshot_features()
+        n_after_first = len(list(store_dir.iterdir()))
+        second = store.snapshot_features()
+
+        assert first and second
+        assert first == second, "ті самі дані мають давати той самий шлях"
+        assert n_after_first == 1
+        assert len(list(store_dir.iterdir())) == 1, (
+            "другий виклик не має створювати дублікат"
+        )
+
+    def test_changed_data_creates_new_version(self, tmp_path, monkeypatch):
+        """Зміна даних -> НОВА версія (історія версій зберігається)."""
+        import src.ml.feature_store as fs_mod
+
+        store_dir = tmp_path / "store"
+        store_dir.mkdir()
+        monkeypatch.setattr(fs_mod, "STORE_DIR", store_dir)
+
+        store = self._store(tmp_path, store_dir, prize=1000)
+        first = store.snapshot_features()
+
+        # Змінюємо ЗНАЧЕННЯ (не кількість рядків і не scraped_at) — саме це
+        # ловить хеш вмісту, на відміну від статистики count/max(scraped_at).
+        import duckdb
+
+        con = duckdb.connect(str(store.db_path))
+        con.execute("UPDATE features SET prize_numeric = 9999 WHERE project_id = 'p1'")
+        con.close()
+
+        second = store.snapshot_features()
+
+        assert first != second, "змінені дані мають дати інший шлях"
+        assert len(list(store_dir.iterdir())) == 2, (
+            "історія версій: обидва файли мають зберегтись"
+        )
+
+    def test_hash_is_content_based_not_metadata(self, tmp_path, monkeypatch):
+        """Хеш змінюється від ЗМІСТУ, а не від часу виклику."""
+        import src.ml.feature_store as fs_mod
+
+        store_dir = tmp_path / "store"
+        store_dir.mkdir()
+        monkeypatch.setattr(fs_mod, "STORE_DIR", store_dir)
+
+        # Різні дані, але САМИЙ час (фіксуємо: ім'я файла не містить часу)
+        (tmp_path / "a").mkdir()
+        (tmp_path / "b").mkdir()
+        a = self._store(tmp_path / "a", store_dir, prize=1000).snapshot_features()
+        b = self._store(tmp_path / "b", store_dir, prize=2000).snapshot_features()
+
+        assert a != b
+        assert "features_h_" in Path(a).name
+        # Жодного timestamp у назві — інакше «копія щоуту» повернулась би
+        assert not any(ch.isdigit() and len(ch) == 14 for ch in Path(a).name.split("_"))
+
+    def test_content_hash_distinguishes_single_cell_change(self):
+        """Навіть ЗМІНА ОДНІЄЇ КЛІТИНКИ дає інший хеш (не count/scraped_at)."""
+        df1 = pd.DataFrame({"a": [1, 2], "b": ["x", "y"]})
+        df2 = pd.DataFrame({"a": [1, 2], "b": ["x", "z"]})  # одна клітинка
+
+        assert LightweightFeatureStore._content_hash(df1) != LightweightFeatureStore._content_hash(df2)
+        # а ті самі дані -> той самий хеш (детермінованість)
+        assert LightweightFeatureStore._content_hash(df1) == LightweightFeatureStore._content_hash(
+            pd.DataFrame({"a": [1, 2], "b": ["x", "y"]})
+        )
