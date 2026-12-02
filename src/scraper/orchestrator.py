@@ -354,6 +354,26 @@ def run_full_ingestion(max_pages: int = 50, hackathons: list[dict] | None = None
             )
             time.sleep(SCRAPE_DELAY_SECONDS)
 
+    # Звіт якості даних ПІСЛЯ скрейпу (етап 26 PLAN_64): саме скрейп вносить
+    # нові рядки, тому перевіряти треба одразу після нього, а не «колись».
+    # Ніколи не валить прогін: невдача читання теж потрапляє у звіт.
+    try:
+        from src.utils.data_quality import REPORT_PATH, run_and_write_report
+
+        result = run_and_write_report()
+        if result["ok"]:
+            logger.info(
+                f"✅ Звіт якості даних: усі {len(result['checks'])} перевірок "
+                f"пройдено -> {REPORT_PATH}"
+            )
+        else:
+            logger.warning(
+                f"⚠️ Звіт якості даних: {len(result['failed'])} перевірок НЕ "
+                f"пройдено ({', '.join(result['failed'])}) -> {REPORT_PATH}"
+            )
+    except Exception as e:
+        logger.error(f"Не вдалося сформувати звіт якості даних: {e}")
+
     logger.info("Оркестрацію успішно завершено.")
 
 if __name__ == "__main__":
