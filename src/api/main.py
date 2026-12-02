@@ -320,31 +320,47 @@ async def health(request: Request):
         }
         critical_failures.append("database")
 
-    model_path = PROJECT_ROOT / "data" / "models" / "best_model.pkl"
-    if model_path.exists():
-        try:
-            import joblib
+    # Перевірка артефактів (етап 27) — ТОЙ САМИЙ код, що й у гейті
+    # (`scripts/verify_models.py`). Раніше /health робив власний
+    # `joblib.load` без перевірки розміру й HMAC, тож міг сказати «ok»
+    # про файл, який гейт вважав би підміненим (і навпаки).
+    try:
+        from config.settings import SETTINGS
+        from src.ml.artifact_guard import verify_active_artifacts
 
-            model = joblib.load(model_path)
-            health_status["components"]["ml_model"] = {
-                "status": "ok",
-                "details": {
-                    "model_type": "SoftVotingEnsemble"
-                    if isinstance(model, dict)
-                    else type(model).__name__,
-                    "size_mb": round(model_path.stat().st_size / (1024 * 1024), 2),
-                },
-            }
-        except Exception as e:
-            health_status["components"]["ml_model"] = {
-                "status": "error",
-                "details": {"error": str(e)},
-            }
-            critical_failures.append("ml_model")
-    else:
+        mv = verify_active_artifacts(SETTINGS.models_dir)
+    except Exception as e:
+        mv = {"status": "invalid", "problems": [f"{type(e).__name__}: {e}"],
+              "artifacts": {}}
+
+    if mv["status"] == "ok":
+        art = mv["artifacts"].get("best_model.pkl", {})
+        health_status["components"]["ml_model"] = {
+            "status": "ok",
+            "details": {
+                "size_mb": round(art.get("size", 0) / (1024 * 1024), 2),
+                "signature": art.get("signature"),
+                "detail": art.get("detail"),
+            },
+        }
+    elif mv["status"] == "absent":
+        # Плановий стан до етапа 31: сервіс працює, просто не вміє
+        # прогнозування. Ховати це за 503 = хибне «здоров'я»: саме так
+        # /health і повертав 503 на тестовій заглушці (F10).
+        # КРИТИЧНО лишається випадок `invalid` — там артефакт Є, але битий.
         health_status["components"]["ml_model"] = {
             "status": "missing",
-            "details": {"error": "Model file not found"},
+            "details": {
+                "error": "активної моделі ще немає (етап 31 PLAN_64)",
+                "critical": False,
+                "hint": "scripts/verify_models.py --require-model для гейту, "
+                        "де модель обов'язкова",
+            },
+        }
+    else:
+        health_status["components"]["ml_model"] = {
+            "status": "error",
+            "details": {"problems": mv["problems"]},
         }
         critical_failures.append("ml_model")
 

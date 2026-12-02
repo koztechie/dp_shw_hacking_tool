@@ -125,7 +125,25 @@ def mock_ml_model(test_data_dir):
     
     with open(features_path, "wb") as f:
         pickle.dump(["feat1", "feat2", "feat3", "feat4", "feat5"], f)
-    
+
+    # Етап 27: артефакти мають бути підписані, інакше перевірка HMAC
+    # (спільна для гейту, /health і прогнозу) вважатиме їх підміненими,
+    # і /health почне віддавати 503 там, де тест чекає 200. Тобто фікстура
+    # має представляти САМЕ валідну модель, а не «щось, що схоже на модель».
+    import hashlib
+    import hmac
+
+    # Той самий ключ, що й верифікація (artifact_guard) — інакше фікстура
+    # підписувала б «своїм» ключем, а перевірка шукала б інший, і /health
+    # віддавав би 503 на цілком валідній моделі.
+    from src.ml.artifact_guard import get_signing_key
+
+    secret = get_signing_key()
+    for artifact in (model_path, features_path):
+        artifact.with_suffix(".sig").write_bytes(
+            hmac.new(secret, artifact.read_bytes(), hashlib.sha256).digest()
+        )
+
     return model_path, features_path
 
 @pytest.fixture

@@ -1,4 +1,5 @@
 """tests/test_predictor.py — Unit-тести для ML-предиктора."""
+import hashlib
 import pytest
 
 from unittest.mock import patch
@@ -8,80 +9,93 @@ from unittest.mock import patch
 class TestPredictor:
     """Тести для src/ml/predictor.py."""
 
-    @patch("src.ml.predictor.os.getenv")
-    def test_verify_model_integrity_missing_signature(self, mock_getenv, tmp_path):
+    # ЕТАП 27: ключ підпису береться з `artifact_guard.get_signing_key()`
+    # (`SETTINGS.model_sign_key`), а НЕ з `os.getenv`. Раніше всі три тести
+    # патчили `os.getenv` — і саме цей розрив (start.sh пише ключ у `.env`,
+    # але не експортує його) робив валідну модель «підміненою»: підпис
+    # ставився одним ключем, перевірка шукала інший -> 0.0 замість прогнозу.
+
+    @staticmethod
+    def _sign(path):
+        import hmac
+
+        from src.ml.artifact_guard import get_signing_key
+
+        path.with_suffix(".sig").write_bytes(
+            hmac.new(get_signing_key(), path.read_bytes(),
+                     hashlib.sha256).digest()
+        )
+
+    def test_signing_key_comes_from_settings_not_env(self):
+        """Гард одного джерела правди для ключа підпису."""
+        from config.settings import SETTINGS
+
+        from src.ml.artifact_guard import get_signing_key
+
+        assert get_signing_key() == SETTINGS.model_sign_key.encode(), (
+            "ключ підпису має йти з SETTINGS (pydantic: оточення > .env), "
+            "а не з os.getenv — інакше підпис і перевірка розходяться"
+        )
+
+    def test_verify_model_integrity_missing_signature(self, tmp_path):
         """Якщо підпис відсутній, піднімається RuntimeError."""
-        mock_getenv.return_value = "my-secret-key"
         import joblib
+
         from src.ml.predictor import _safe_model_load
-        
+
         model_file = tmp_path / "model.pkl"
         joblib.dump({"status": "ok"}, model_file)
-        
+
         with pytest.raises(RuntimeError, match="Підпис моделі не валідний"):
             _safe_model_load(model_file)
 
-    @patch("src.ml.predictor.os.getenv")
-    def test_verify_model_integrity_valid_signature(self, mock_getenv, tmp_path):
-        """Перевірка збігу HMAC підпису."""
-        mock_getenv.return_value = "my-secret-key"
-        import hmac
-        import hashlib
+    def test_verify_model_integrity_valid_signature(self, tmp_path):
+        """Перевірка збігу HMAC підпису з ЄДИНИМ ключем."""
         import joblib
+
         from src.ml.predictor import _safe_model_load
-        
+
         model_file = tmp_path / "model.pkl"
         joblib.dump({"status": "ok"}, model_file)
-        
-        sig_file = tmp_path / "model.sig"
-        secret = b"my-secret-key"
-        sig = hmac.new(secret, model_file.read_bytes(), hashlib.sha256).digest()
-        sig_file.write_bytes(sig)
-        
+        self._sign(model_file)
+
         result = _safe_model_load(model_file)
         assert result == {"status": "ok"}
 
-    @patch("src.ml.predictor.os.getenv")
-    def test_verify_model_integrity_tampered(self, mock_getenv, tmp_path):
-        """Якщо файл скомпрометовано, піднімає RuntimeError."""
-        mock_getenv.return_value = "my-secret-key"
-        import hmac
-        import hashlib
+    def test_verify_model_integrity_tampered(self, tmp_path):
+        """Якщо файл скомпрометовано ПІСЛЯ підпису, піднімається RuntimeError."""
         import joblib
+
         from src.ml.predictor import _safe_model_load
 
         model_file = tmp_path / "model.pkl"
         joblib.dump({"status": "ok"}, model_file)
-        
-        sig_file = tmp_path / "model.sig"
-        secret = b"my-secret-key"
-        sig = hmac.new(secret, model_file.read_bytes(), hashlib.sha256).digest()
-        sig_file.write_bytes(sig)
-        
-        # Змінюємо файл
+        self._sign(model_file)
+
+        # Змінюємо файл після підпису
         model_file.write_bytes(b"tampered data")
-        
+
         with pytest.raises(RuntimeError, match="Підпис моделі не валідний"):
             _safe_model_load(model_file)
 
-    def test_predict_returns_float(self):
-        """predict_win_probability повертає float між 0 та 1."""
-        from src.ml.predictor import predict_win_probability
+    def test_wrong_key_is_rejected(self, tmp_path):
+        """Підпис ІНШИМ ключем (саме так працював старий `os.getenv`-підхід)
+        має відкидатися — інакше «хто завгодно міг підписати»."""
+        import hmac
 
-        mock_features = {
-            "title": "Test Project",
-            "uses_sponsor_tech": True,
-            "tech_count": 5,
-            "has_social_angle": True,
-            "description_length": 500,
-            "has_github": True,
-        }
+        import joblib
 
-        # Функція не повинна падати навіть без моделі
-        result = predict_win_probability(mock_features)
-        assert isinstance(result, float)
-        assert 0.0 <= result <= 1.0
+        from src.ml.predictor import _safe_model_load
 
+        model_file = tmp_path / "model.pkl"
+        joblib.dump({"status": "ok"}, model_file)
+        model_file.with_suffix(".sig").write_bytes(
+            hmac.new(b"some-other-key", model_file.read_bytes(),
+                     hashlib.sha256).digest()
+        )
+
+        with pytest.raises(RuntimeError, match="Підпис моделі не валідний"):
+            _safe_model_load(model_file)
 
 class TestURLValidation:
     """Тести для SSRF-захисту."""

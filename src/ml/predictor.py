@@ -1,7 +1,5 @@
-import hmac
 import os
 import gc
-import hashlib
 
 import threading
 from pathlib import Path
@@ -22,26 +20,12 @@ _model_cache = None
 _model_lock = threading.Lock()
 _model_mtime = 0.0
 
-def _get_signing_key() -> bytes:
-    # import os
-    key = os.getenv("MODEL_SIGN_KEY")
-    if not key or key == "dev-local-key":
-        raise RuntimeError(
-            "🔒 MODEL_SIGN_KEY не встановлений або використовується "
-            "дефолтне значення. Встановіть унікальний ключ: "
-            "export MODEL_SIGN_KEY=$(openssl rand -hex 32)"
-        )
-    return key.encode()
-
-def _verify_signature(file_path: Path, sig_path: Path) -> bool:
-    # import hmac
-    if not sig_path.exists():
-        return False
-
-    secret = _get_signing_key()
-    expected = sig_path.read_bytes()
-    computed = hmac.new(secret, file_path.read_bytes(), hashlib.sha256).digest()
-    return hmac.compare_digest(expected, computed)
+# Етап 27: перевірка підпису живе в `src/ml/artifact_guard.py` — ту саму
+# функцію виконують гейт (`scripts/verify_models.py`), `/health` і прогноз.
+# Раніше логіка була продубльована тут, і через це гейт міг «зеленіти»,
+# поки прогноз вважав файл підміненим (або навпаки).
+from src.ml.artifact_guard import get_signing_key as _get_signing_key  # noqa: F401
+from src.ml.artifact_guard import verify_signature as _verify_signature  # noqa: F401
 
 def _safe_model_load(path: Path) -> dict:
     MAX_MODEL_SIZE = 200 * 1024 * 1024
@@ -119,39 +103,62 @@ def validate_features(features: dict, feature_names: list) -> dict:
 
 
 def predict_win_probability(features: dict) -> float:
-    """Приймає словник ознак проекту, повертає ймовірність перемоги 0.0–1.0."""
+    """Приймає словник ознак проекту, повертає ймовірність перемоги 0.0–1.0.
+
+    **Контракт (етап 27):**
+      * моделі **немає** -> `0.5` (чесне «не знаю»), а НЕ `0.0`;
+      * модель **зламана/підмінена** (невалідний підпис, зіпсований pickle,
+        невідповідність `feature_names`) -> **кидає виключення**;
+      * валідна модель -> реальна ймовірність.
+
+    Чому `0.0` був небезпечним: `scorer` рахує впевненість як
+    `abs(ml_score - 0.5) * 2`, тобто `0.0` давав **максимальну впевненість
+    (1.0) у вигаданому значенні** — і зламана модель домінувала над суддею.
+    `0.5` дає впевненість 0, і scorer віддає перевагу суддівській оцінці.
+    """
     try:
         model, feature_names = load_model()
+    except FileNotFoundError:
+        # Артефактів немає — плановий стан до етапа 31. Це НЕ збій і НЕ
+        # «програє»: повертаємо нейтральне «не знаю».
+        logger.warning(
+            "⚠️ Активної моделі немає (data/models/best_model.pkl) — "
+            "повертаю 0.5 (нейтрально). Навчання: етап 31 PLAN_64."
+        )
+        return 0.5
 
-        # КРИТИЧНИЙ ФІКС: Валідація features
-        validated_features = validate_features(features, feature_names)
+    # Надалі БЕЗ загального `except Exception -> 0.0`: підмінений або
+    # зіпсований артефакт (невалідний підпис!) має лягати видимою помилкою,
+    # а не перетворюватись на вигадане 0.0. Саме це і є приймання етапа.
+    # КРИТИЧНИЙ ФІКС: Валідація features
+    validated_features = validate_features(features, feature_names)
 
-        # Будуємо рядок значень у строгому порядку ознак моделі
-        row = [validated_features[f] for f in feature_names]
+    # Будуємо рядок значень у строгому порядку ознак моделі
+    row = [validated_features[f] for f in feature_names]
 
-        # АНТИКРИХКІСТЬ: Огортаємо в DataFrame з назвами стовпців
-        row_df = pd.DataFrame([row], columns=feature_names)
+    # АНТИКРИХКІСТЬ: Огортаємо в DataFrame з назвами стовпців
+    row_df = pd.DataFrame([row], columns=feature_names)
 
-        # Підтримка Soft Voting Ensemble (dict з rf та xgb)
-        if isinstance(model, dict) and "rf" in model and "xgb" in model:
-            rf_prob = model["rf"].predict_proba(row_df)[0][1]
-            xgb_prob = model["xgb"].predict_proba(row_df)[0][1]
-            weights = model.get("weights", (0.4, 0.6))
-            prob = weights[0] * rf_prob + weights[1] * xgb_prob
-        else:
-            # Зворотна сумісність зі StackingClassifier та звичайними моделями
-            prob = model.predict_proba(row_df)[0][1]
+    # Підтримка Soft Voting Ensemble (dict з rf та xgb)
+    if isinstance(model, dict) and "rf" in model and "xgb" in model:
+        rf_prob = model["rf"].predict_proba(row_df)[0][1]
+        xgb_prob = model["xgb"].predict_proba(row_df)[0][1]
+        weights = model.get("weights", (0.4, 0.6))
+        prob = weights[0] * rf_prob + weights[1] * xgb_prob
+    else:
+        # Зворотна сумісність зі StackingClassifier та звичайними моделями
+        prob = model.predict_proba(row_df)[0][1]
 
-        # Sanity check
-        if prob < 0 or prob > 1:
-            logger.error(f"Model returned invalid probability: {prob}")
-            return 0.0
+    # Sanity check: модель віддала щось поза [0, 1] — це вже зламана
+    # модель, а не «поганий випадок». Тож теж кидаємо, а не повертаємо
+    # вигадані 0.0.
+    if not 0.0 <= prob <= 1.0:
+        raise RuntimeError(
+            f"🔒 Модель повернула недопустиму ймовірність: {prob}"
+        )
 
-        # Логування розподілу для виявлення дрейфу
-        logger.debug(f"Prediction: {prob:.4f}")
+    # Логування розподілу для виявлення дрейфу
+    logger.debug(f"Prediction: {prob:.4f}")
 
-        logger.info(f"Передбачено ймовірність перемоги для '{features.get('title', 'Проекту')}': {prob:.4f}")
-        return float(prob)
-    except Exception as e:
-        logger.error(f"Помилка прогнозування: {e}")
-        return 0.0
+    logger.info(f"Передбачено ймовірність перемоги для '{features.get('title', 'Проекту')}': {prob:.4f}")
+    return float(prob)

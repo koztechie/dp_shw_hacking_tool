@@ -136,7 +136,11 @@ def train_xgboost():
         joblib.dump(xgb_model, best_model_path)
         
         # Генеруємо HMAC підпис
-        secret = os.getenv("MODEL_SIGN_KEY", "dev-local-key").encode()
+        # Етап 27: ключ — з ЄДИНОГО джерела (artifact_guard),
+        # а не os.getenv: інакше підпис і перевірка розходяться,
+        # і валідна модель відкидається як підмінена.
+        from src.ml.artifact_guard import get_signing_key
+        secret = get_signing_key()
         try:
             sig = hmac.new(secret, best_model_path.read_bytes(), hashlib.sha256).digest()
             signature_path.write_bytes(sig)

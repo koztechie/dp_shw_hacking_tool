@@ -216,11 +216,11 @@ def train_ensemble():
     # Генеруємо HMAC підпис
     # import hmac, os
     signature_path = models_dir / "best_model.sig"
-    key = os.getenv("MODEL_SIGN_KEY")
-    if not key or key == "dev-local-key":
-        raise RuntimeError("🔒 MODEL_SIGN_KEY не встановлений. Ви не можете зберігати нові моделі без захищеного ключа.")
-        
-    secret = key.encode()
+    # Етап 27: ключ — з ЄДИНОГО джерела (artifact_guard), а не os.getenv:
+    # інакше підпис і перевірка розходяться, і валідна модель відкидається.
+    from src.ml.artifact_guard import get_signing_key
+
+    secret = get_signing_key()
     sig = hmac.new(secret, best_model_path.read_bytes(), hashlib.sha256).digest()
     signature_path.write_bytes(sig)
 
