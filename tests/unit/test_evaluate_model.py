@@ -311,6 +311,41 @@ def test_ml_metrics_reads_real_values(tmp_path, monkeypatch):
 # ── Етап 34: калібрування і чесний відсоток ───────────────────────────
 
 
+@pytest.fixture
+def synthetic_evaluation(monkeypatch):
+    """Підміняє `_load_prehoc_dataset` синтетичними даними.
+
+    `evaluate_all()` чіпає виробничу БД; у CI `data/` у `.gitignore`,
+    тож `Catalog Error: Table with name features does not exist`.
+    Локально тест проходив — типовий «працює вдома» (інцидент етапа 31).
+    """
+    from config.features import PREHOC_FEATURES
+    from src.ml import train_baseline as tb
+
+    rng = np.random.default_rng(7)
+    n = 500
+    cols = {name: rng.normal(0, 1, n) for name in PREHOC_FEATURES}
+    # Перша ознака несе сигнал, решта — шум; win rate ~15%
+    signal = cols[list(PREHOC_FEATURES)[0]]
+    y = (rng.uniform(0, 1, n) < 1 / (1 + np.exp(-1.2 * signal))).astype(int)
+
+    df = pd.DataFrame(cols)
+    df["is_winner"] = y
+    # Хронологічний порядок (як у реальних даних після сортування)
+    df["scraped_at"] = pd.date_range("2026-01-01", periods=n, freq="h")
+
+    def fake_load():
+        d = df.sort_values("scraped_at", ascending=True).reset_index(drop=True)
+        d = d.drop(columns=["scraped_at"])
+        for col in d.select_dtypes(include="bool").columns:
+            d[col] = d[col].astype(int)
+        return d[list(PREHOC_FEATURES)], d["is_winner"].astype(int)
+
+    monkeypatch.setattr(tb, "_load_prehoc_dataset", fake_load)
+    return df
+
+
+
 def test_calibration_threshold_is_fixed_at_plan_value():
     """Поріг ECE = 0.10 — той, що запропоновано в плані етапа 34."""
     from src.ml.evaluate_model import CALIBRATION_ECE_THRESHOLD
@@ -381,7 +416,7 @@ def test_calibration_harmful_is_rejected():
         )
 
 
-def test_not_enough_data_produces_warning_not_confident_number():
+def test_not_enough_data_produces_warning_not_confident_number(synthetic_evaluation):
     """Приймання: «мало даних → попередження, НЕ 92%».
 
     Система не має вигадувати впевненість, якої немає: якщо позитивів
@@ -406,7 +441,7 @@ def test_not_enough_data_produces_warning_not_confident_number():
     assert str(MIN_TEST_POSITIVES) in results["data_warning"]
 
 
-def test_ece_above_threshold_is_flagged_as_limitation():
+def test_ece_above_threshold_is_flagged_as_limitation(synthetic_evaluation):
     """Приймання: ECE > 0.10 → `calibration_ok = false` (явне обмеження).
 
     План дозволяє два шляхи: ECE ≤ порогу АБО явне обмеження. Тут
@@ -432,7 +467,7 @@ def test_ece_above_threshold_is_flagged_as_limitation():
         assert results["calibration_method"] in ("none", "isotonic", "sigmoid")
 
 
-def test_calibration_report_compares_all_methods():
+def test_calibration_report_compares_all_methods(synthetic_evaluation):
     """`calibration_report` містить усі три методи для прозорості."""
     from src.ml.evaluate_model import evaluate_all
 
