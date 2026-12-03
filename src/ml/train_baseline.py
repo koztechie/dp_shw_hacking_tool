@@ -38,6 +38,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from config.features import FEATURE_TARGET, PREHOC_FEATURES  # noqa: E402
+# Етап 35, крок ②: data_hash / feature_set_version / split_strategy
+from src.ml.champion import dataset_metadata  # noqa: E402
 from config.settings import SETTINGS  # noqa: E402
 from src.logger import logger  # noqa: E402
 
@@ -170,8 +172,17 @@ def evaluate_baselines() -> dict:
     X_tr, X_te = X.iloc[:split_at], X.iloc[split_at:]
     y_tr, y_te = y.iloc[:split_at], y.iloc[split_at:]
 
-    t_const, _rate_t = _constant_pr_auc(y_tr, y_te)
-    t_logreg = _logreg_pr_auc(X_tr, y_tr, X_te, y_te)
+    t_const, rate_t = _constant_pr_auc(y_tr, y_te)
+    t_logreg, logreg_proba = _logreg_pr_auc(X_tr, y_tr, X_te, y_te,
+                                            return_proba=True)
+
+    # Brier (етап 35): гейт чемпіона вимагає «Brier не гірший», тож він
+    # має бути в baseline-рядках. Без нього умова мовчки не
+    # застосовувалась би — а це означало б гейт з половиною правил.
+    from sklearn.metrics import brier_score_loss
+
+    brier_const = float(brier_score_loss(y_te, [rate_t] * len(y_te)))
+    brier_logreg = float(brier_score_loss(y_te, logreg_proba))
 
     results = {
         "n_samples": n,
@@ -182,12 +193,18 @@ def evaluate_baselines() -> dict:
             "cv_pr_auc": round(float(sum(cv_const) / len(cv_const)), 4),
             "temporal_pr_auc": round(float(t_const), 4),
             "f1_score": round(float(sum(cv_f1_const) / len(cv_f1_const)), 4),
+            # Етап 35: Brier на тому самому temporal тесті, що й
+            # temporal_pr_auc — гейт порівнює саме його.
+            "brier": round(brier_const, 4),
         },
         "baseline_logreg": {
             "cv_pr_auc": round(float(sum(cv_logreg) / len(cv_logreg)), 4),
             "temporal_pr_auc": round(float(t_logreg), 4),
             "f1_score": round(float(sum(cv_f1_logreg) / len(cv_f1_logreg)), 4),
+            "brier": round(brier_logreg, 4),
         },
+        # Етап 35, крок ②: метадані для відтворюваності запису
+        "_metadata": dataset_metadata(X, y, "temporal_80_20"),
     }
     return results
 
@@ -202,6 +219,9 @@ def write_metrics(results: dict) -> Path:
     models_dir.mkdir(parents=True, exist_ok=True)
     metrics_file = models_dir / "metrics_history.jsonl"
 
+    # Метадані датасету — ОДИН раз на запис (етап 35, крок ②)
+    meta = results.get("_metadata", {})
+
     rows = []
     for name in ("baseline_constant", "baseline_logreg"):
         m = results[name]
@@ -211,9 +231,14 @@ def write_metrics(results: dict) -> Path:
             "cv_pr_auc": m["cv_pr_auc"],
             "temporal_pr_auc": m["temporal_pr_auc"],
             "f1_score": m["f1_score"],
+            "brier": m["brier"],
             "data_samples": results["n_samples"],
             "n_prehoc_features": results["n_features"],
             "win_rate": results["win_rate"],
+            # Етап 35, крок ② — щоб запис був відтворюваним
+            "data_hash": meta.get("data_hash"),
+            "feature_set_version": meta.get("feature_set_version"),
+            "split_strategy": meta.get("split_strategy"),
         })
 
     with open(metrics_file, "a", encoding="utf-8") as f:

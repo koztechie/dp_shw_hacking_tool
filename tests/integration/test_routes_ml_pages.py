@@ -277,6 +277,55 @@ def test_retrain_starts_background_task(mock_pipeline, client):
     assert resp.json()["status"] == "retraining started"
 
 
+@patch("src.api.routes_ml.run_ml_pipeline")
+def test_retrain_returns_report(mock_pipeline, client):
+    """Етап 35, крок ③: POST повертає звіт «чемпіон/чемпіон збережений/відкат».
+
+    Навчання йде у фоні, тому `report` — останній ЗАВЕРШЕНИЙ звіт (чесно
+    підписаний `report_note`), а не вигаданий результат поточного запуску.
+    """
+    resp = client.post("/ml/retrain")
+    assert resp.status_code == 200
+    body = resp.json()
+
+    assert "report" in body, "POST має повертати звіт"
+    assert "report_url" in body, "має бути шлях до поточного звіту"
+    assert body["report_url"] == "/ml/retrain-report"
+    # Звіт має чесний outcome — або реальне рішення, або чесна відсутність
+    assert body["report"]["outcome"] in (
+        "champion", "champion_kept", "rollback", "no_data", "error"
+    ), body["report"]
+    assert body["report"].get("label")
+
+
+def test_retrain_report_endpoint(client):
+    """GET /ml/retrain-report віддає те саме джерело, що й POST."""
+    resp = client.get("/ml/retrain-report")
+    assert resp.status_code == 200
+    report = resp.json()["report"]
+    assert report["outcome"] in (
+        "champion", "champion_kept", "rollback", "no_data", "error"
+    )
+    assert report.get("label")
+
+
+@patch("src.api.routes_ml.run_ml_pipeline")
+def test_retrain_report_is_not_faked(mock_pipeline, client):
+    """Звіт не може вигадувати «чемпіон» до того, як гейт вирішив.
+
+    У CI `data/` немає -> нічого не вирішувалось -> `no_data`. Якщо
+    ендпоінт повертав би `champion` за замовчуванням, цей тест це зловив би.
+    """
+    from config.settings import SETTINGS
+    from pathlib import Path as _P
+
+    if not (_P(SETTINGS.models_dir) / "metrics_history.jsonl").exists():
+        resp = client.get("/ml/retrain-report")
+        assert resp.json()["report"]["outcome"] == "no_data", (
+            "без даних звіт має бути чесним `no_data`, а не вигаданим станом"
+        )
+
+
 def test_evolution_endpoint_returns_json(client):
     resp = client.get("/ml/evolution")
     assert resp.status_code == 200

@@ -293,8 +293,35 @@ def run_ml_pipeline():
 @router.post("/ml/retrain", dependencies=[Depends(verify_local_access)])
 @limiter.limit("2/minute")
 async def retrain_model(request: Request, background_tasks: BackgroundTasks):
+    """Запускає перенавчання і повертає ЗВІТ про останнє рішення (етап 35).
+
+    **Чому `report` — це останній ЗАВЕРШЕНИЙ звіт, а не поточний:**
+    навчання йде у фоні (`BackgroundTasks`), і за секунду після POST
+    моделі ще не існує. Відповідати «чемпіон» до того, як гейт ухвалив
+    рішення, було б брехнею — саме той тип неправди, якого уникає весь
+    етап. Тому `report` чесно містить попередній результат, а `report_url`
+    веде туди, де з'явиться поточний.
+
+    Три можливі `outcome`: **чемпіон** / **чемпіон збережений** / **відкат**
+    (див. `champion.read_retrain_report`).
+    """
+    from src.ml.champion import read_retrain_report
+
     background_tasks.add_task(run_ml_pipeline)
-    return JSONResponse({"status": "retraining started"})
+    return JSONResponse({
+        "status": "retraining started",
+        "report": read_retrain_report(SETTINGS.models_dir),
+        "report_note": "останній завершений звіт; поточний запуск ще триває",
+        "report_url": "/ml/retrain-report",
+    })
+
+
+@router.get("/ml/retrain-report")
+async def retrain_report():
+    """Останнє рішення щодо моделі: «чемпіон» / «чемпіон збережений» / «відкат»."""
+    from src.ml.champion import read_retrain_report
+
+    return JSONResponse({"report": read_retrain_report(SETTINGS.models_dir)})
 
 
 @router.get("/ml/evolution")
