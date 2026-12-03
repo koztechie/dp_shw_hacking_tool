@@ -173,16 +173,23 @@ class TestExperimentTracker:
 class TestTrainXGBoost:
     """Тести для тренування XGBoost моделі."""
     
+    # Етап 35: archive_model пише в registry через ТОЙ САМИЙ joblib.dump,
+    # що й замоканий тут (мокається сам модуль, не посилання) — тож без
+    # цього мока архів намагався б читати файл, якого не існує.
+    @patch("src.ml.champion.archive_model")
     @patch("pathlib.Path.write_bytes")
     @patch("pathlib.Path.read_bytes", return_value=b"dummy-model-bytes-for-ci-hmac")
     @patch("src.ml.train_xgboost.cross_val_score")
+    @patch("src.ml.train_xgboost.cross_val_predict")
     @patch("src.ml.train_xgboost.prepare_dataset_full")
     @patch("src.ml.train_xgboost.SMOTETomek")
     @patch("src.ml.train_xgboost.log_experiment")
     @patch("src.ml.train_xgboost.joblib.dump")
     @patch("src.ml.train_xgboost.XGBClassifier")
-    def test_train_xgboost_success(self, mock_xgb_class, mock_dump, mock_log_exp, mock_smote_class, mock_prepare, mock_cv_score, mock_read_bytes, mock_write_bytes):
+    def test_train_xgboost_success(self, mock_xgb_class, mock_dump, mock_log_exp, mock_smote_class, mock_prepare, mock_cv_predict, mock_cv_score, mock_read_bytes, mock_write_bytes, mock_archive):
         mock_cv_score.return_value = np.array([0.9, 0.95])
+        # Out-of-fold прогнози для Brier: 2 класи -> 2 стовпці
+        mock_cv_predict.return_value = np.array([[0.6, 0.4]] * 15)
         X_train = pd.DataFrame({"f1": [1, 2, 3] * 5, "f2": [4, 5, 6] * 5})
         y_train = pd.Series([0, 1, 0] * 5)
         mock_prepare.return_value = (X_train, y_train)
@@ -220,6 +227,7 @@ class TestTrainEnsemble:
         mock_study.optimize.assert_called_once()
 
     @patch("src.utils.memory_guard.MemoryGuard.check_memory")
+    @patch("src.ml.champion.archive_model")
     @patch("src.ml.train_ensemble.prepare_dataset")
     @patch("src.ml.train_ensemble.optimize_hyperparameters")
     @patch("src.ml.train_ensemble.CalibratedClassifierCV")
@@ -227,7 +235,7 @@ class TestTrainEnsemble:
     @patch("src.ml.predictor._safe_model_load")
     @patch("src.ml.train_ensemble.joblib.dump")
     @patch("src.ml.train_ensemble.Path.exists")
-    def test_train_ensemble_success(self, mock_exists, mock_dump, mock_load, mock_log_exp, mock_calibrated_class, mock_opt, mock_prepare, mock_check_mem):
+    def test_train_ensemble_success(self, mock_exists, mock_dump, mock_load, mock_log_exp, mock_calibrated_class, mock_opt, mock_prepare, mock_archive, mock_check_mem):
         mock_check_mem.return_value = True
         # Етап 32: train має бути ДОСТУТНЬО ВЕЛИКИМ для calibration split
         # (калибрування вимикається при < 5 прикладів — інакше

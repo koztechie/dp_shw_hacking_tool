@@ -10,7 +10,14 @@ import joblib
 import numpy as np
 from xgboost import XGBClassifier
 from sklearn.metrics import precision_recall_curve
-from sklearn.model_selection import StratifiedKFold, cross_val_score
+import warnings
+
+from sklearn.metrics import brier_score_loss
+from sklearn.model_selection import (
+    StratifiedKFold,
+    cross_val_predict,
+    cross_val_score,
+)
 from imblearn.combine import SMOTETomek
 from imblearn.pipeline import Pipeline as ImbPipeline
 
@@ -47,6 +54,28 @@ def train_xgboost():
     cv_scores = cross_val_score(pipeline, X, y, cv=skf, scoring='average_precision')
     
     logger.info(f"CV PR-AUC: {cv_scores.mean():.4f} (+/- {cv_scores.std()*2:.4f})")
+
+    # Етап 35, крок ①: Brier з OUT-OF-FOLD прогнозів (той самий CV).
+    # `cross_val_score` повертає лише оцінки — без прогнозів Brier було б
+    # неможливо порахувати. На НАВЧАЛЬНИХ даних він завжди добрий (це
+    # самообман), тому берімо саме out-of-fold.
+    #
+    # Імпорти — на рівні модуля (не всередині функції), щоб тести могли
+    # їх підмінити: мокований SMOTETomek не вміє робити CV по-справжньому.
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            oof_proba = cross_val_predict(pipeline, X, y, cv=skf,
+                                          method="predict_proba",
+                                          n_jobs=1)[:, 1]
+        candidate_brier = float(brier_score_loss(y, oof_proba))
+    except Exception as e:
+        # Якщо out-of-fold недоступний (моки в тестах, брак пам'яті) —
+        # НЕ припиняємо тренування, але чесно фіксуємо відсутність
+        # метрики, а не підставляємо вигадане значення.
+        logger.warning(f"Не вдалося порахувати out-of-fold Brier: {e}")
+        candidate_brier = None
+    logger.info(f"CV Brier (out-of-fold): {candidate_brier}")
 
     # 2. ТРЕНУВАННЯ ФІНАЛЬНОЇ МОДЕЛІ XGBOOST
     logger.info("Тренування фінальної моделі XGBoost на всіх даних...")
@@ -103,57 +132,79 @@ def train_xgboost():
     # Зберігаємо історію
     metrics_file = models_dir / "metrics_history.jsonl"
     
-    # Визначаємо Champion
-    champion_pr_auc = 0.0
-    if metrics_file.exists():
-        try:
-            with open(metrics_file, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-                if lines:
-                    last_metric = json.loads(lines[-1])
-                    champion_pr_auc = last_metric.get("cv_pr_auc", 0.0)
-        except Exception as e:
-            logger.error(f"Не вдалося зчитати історію метрик: {e}")
+    # ── Етап 35: гейт чемпіона ─────────────────────────────────────────
+    #
+    # БУЛО: `champion_pr_auc` читався з ОСТАННЬОГО рядка metrics_history.
+    # Після етапів 31/33 останнім став `logreg_prehoc`, який не має
+    # `cv_pr_auc` -> 0.0 -> БУДЬ-ЯКА модель «била чемпіона» («лідер-нуль»).
+    # Тепер порівняння — з baseline (`model="baseline_*"`), і без baseline
+    # гейт ВІДМОВЛЯЄТЬСЯ приймати рішення.
+    from src.ml.champion import (
+        archive_model,
+        dataset_metadata,
+        decide_champion,
+        maybe_promote,
+        read_baselines,
+    )
 
-    # Запис нових метрик у JSONL
+    baselines = read_baselines(metrics_file)
+    candidate_metrics = {"pr_auc": float(pr_auc), "brier": candidate_brier}
+    decision = decide_champion(candidate_metrics, baselines)
+    meta = dataset_metadata(X, y, "stratified_kfold_5")
+
+    # Запис нових метрик у JSONL — з метаданими (крок ②) і з рішенням
+    # гейту, щоб історія пояснювала, чому модель стала чемпіоном.
     history_metrics = {
         "timestamp": datetime.now().isoformat(),
         "model": "xgboost_smotetomek",
         "cv_pr_auc": float(pr_auc),
+        "brier": None if candidate_brier is None else float(candidate_brier),
         "f1_score": float(best_f1),
-        "data_samples": int(len(y))
+        "data_samples": int(len(y)),
+        **meta,
+        "champion_decision": decision["reason"],
+        "champion_promoted": decision["promote"],
+        "gate_details": decision["details"],
     }
     with open(metrics_file, "a", encoding="utf-8") as f:
-        f.write(json.dumps(history_metrics) + "\n")
+        f.write(json.dumps(history_metrics, ensure_ascii=False) + "\n")
 
-    # A/B Testing: Champion vs Challenger
-    MIN_IMPROVEMENT = 0.02
-    best_model_path = models_dir / "best_model.pkl"
-    signature_path = models_dir / "best_model.sig"
-    
-    if not best_model_path.exists() or float(pr_auc) > champion_pr_auc + MIN_IMPROVEMENT:
-        logger.info(f"🏆 CHALLENGER ПЕРЕМІГ! Новий PR-AUC {pr_auc:.4f} б'є старий {champion_pr_auc:.4f}. Оновлюємо best_model...")
-        joblib.dump(xgb_model, best_model_path)
-        
-        # Генеруємо HMAC підпис
-        # Етап 27: ключ — з ЄДИНОГО джерела (artifact_guard),
-        # а не os.getenv: інакше підпис і перевірка розходяться,
-        # і валідна модель відкидається як підмінена.
-        from src.ml.artifact_guard import get_signing_key
-        secret = get_signing_key()
-        try:
-            sig = hmac.new(secret, best_model_path.read_bytes(), hashlib.sha256).digest()
-            signature_path.write_bytes(sig)
-        except FileNotFoundError:
-            logger.warning(f"Файл {best_model_path} не знайдено, пропускаємо генерацію HMAC-підпису.")
-        
-        feature_names_path = models_dir / "feature_names.pkl"
-        joblib.dump(list(X.columns), feature_names_path)
-        
+    # Архів КОЖНОЇ оціненої моделі (крок ④): відкат має мати до чого
+    # відкотитись, а за суворого гейту промоцій може бути мало. Обмежено
+    # REGISTRY_MAX_MODELS, тому архів не роздуватиме data/.
+    archive_model(
+        models_dir, xgb_model, list(X.columns),
+        metrics={"cv_pr_auc": float(pr_auc), "brier": candidate_brier,
+                 "f1_score": float(best_f1), **meta},
+        tag="xgboost_smotetomek",
+    )
+
+    # Запис у best_model — у `champion.maybe_promote`: правило приймання
+    # НЕ має бути розкиданим по двох тренерах (до етапа 35 воно було
+    # саме таким, і в обох місцях містило «лідер-нуль»). Тепер — одне
+    # тестоване місце, яке відмовляється записувати, якщо гейт не пройшов.
+    promoted = maybe_promote(
+        models_dir, xgb_model, list(X.columns), decision,
+        metrics={"cv_pr_auc": float(pr_auc), "brier": candidate_brier, **meta},
+    )
+
+    if promoted:
+        d = decision["details"]
+        logger.info(
+            f"🏆 CHALLENGER ПЕРЕМІГ! PR-AUC {d['candidate_pr_auc']:.4f} >= "
+            f"{d['baseline_model']} {d['baseline_pr_auc']:.4f} + "
+            f"{d['min_improvement']} = {d['required_pr_auc']:.4f}"
+        )
         logger.info("✅ Найдосконалішу модель успішно збережено як Champion.")
     else:
-        logger.info(f"🛡️ CHAMPION ЗАХИСТИВ ТИТУЛ! Новий PR-AUC {pr_auc:.4f} не набагато кращий за {champion_pr_auc:.4f}.")
-        logger.info("Нову модель збережено лише як xgboost.pkl. Продакшен продовжує використовувати стару модель.")
+        logger.info(
+            f"🛡️ CHAMPION ЗАХИСТИВ ТИТУЛ! Рішення гейту: "
+            f"{decision['reason']} — {decision['details']}"
+        )
+        logger.info(
+            "Нову модель збережено лише в registry (xgboost.pkl лишився "
+            "для діагностики). Продакшен продовжує використовувати стару."
+        )
 
 if __name__ == "__main__":
     train_xgboost()

@@ -1,5 +1,7 @@
 import hmac
+import json
 import os
+from datetime import datetime
 import hashlib
 import joblib
 
@@ -192,6 +194,13 @@ def train_ensemble():
     # Оптимальні ваги (RF=0.4, XGB=0.6, бо XGB зазвичай краще на табличних даних)
     ensemble_proba = 0.4 * rf_proba + 0.6 * xgb_proba
 
+    # Етап 35, крок ①: Brier на ТЕСТОВИХ прогнозах (чесно — не на
+    # навчальних, де він завжди добрий). Гейт чемпіона вимагає
+    # «Brier не гірший», тож він має бути порахований тут.
+    from sklearn.metrics import brier_score_loss as _brier_loss
+
+    brier_value = float(_brier_loss(y_test, ensemble_proba))
+
     precisions, recalls, thresholds = precision_recall_curve(y_test, ensemble_proba)
     f1_scores = np.divide(
         2 * (precisions * recalls),
@@ -224,56 +233,107 @@ def train_ensemble():
     metrics = {"pr_auc": round(float(pr_auc), 4), "f1_score": round(float(best_f1), 4)}
     log_experiment("Antifragile_SoftVoting_RF_XGB", {"rf_weight": 0.4, "xgb_weight": 0.6}, metrics, ensemble)
 
-    # Model Registry: змагання з поточним лідером
-    best_model_path = models_dir / "best_model.pkl"
-    if not best_model_path.exists():
-        with open(best_model_path, "wb") as f:
-            joblib.dump(ensemble, f)
+    # ── Етап 35: гейт чемпіона ─────────────────────────────────────────
+    #
+    # БУЛО (ДВА «лідера-нуля»):
+    #   1) `if not best_model_path.exists(): записували безумовно` —
+    #      перша ж модель ставала чемпіоном без жодного порівняння;
+    #   2) `except: записувай нового` — помилка порівняння теж вела до
+    #      безумовного запису. Тобто за будь-якої помилки гейт «пропускав».
+    # Плюс порівняння було з ПОТОЧНИМ лідером, а не з baseline.
+    #
+    # Тепер: один шлях, одне правило, і відмова замість тихого запису.
+    # Метрика — `temporal_pr_auc`, бо train_ensemble оцінює на
+    # темпоральному тесті (див. `decide_champion(metric_key=...)`).
+    from src.ml.champion import (
+        archive_model,
+        dataset_metadata,
+        decide_champion,
+        maybe_promote,
+        read_baselines,
+    )
+
+    metrics_file = models_dir / "metrics_history.jsonl"
+    baselines = read_baselines(metrics_file)
+    candidate_metrics = {"pr_auc": float(pr_auc), "brier": float(brier_value)}
+    decision = decide_champion(candidate_metrics, baselines,
+                               metric_key="temporal_pr_auc")
+    meta = dataset_metadata(X_train, y_train, "temporal_last_fold")
+
+    # Запис у історію — з метаданими (крок ②) і з рішенням гейту
+    history_metrics = {
+        "timestamp": datetime.now().isoformat(),
+        "model": "antifragile_softvoting_rf_xgb",
+        "temporal_pr_auc": float(pr_auc),
+        "brier": float(brier_value),
+        "f1_score": float(best_f1),
+        "data_samples": int(len(y_train)),
+        **meta,
+        "champion_decision": decision["reason"],
+        "champion_promoted": decision["promote"],
+        "gate_details": decision["details"],
+    }
+    with open(metrics_file, "a", encoding="utf-8") as f:
+        f.write(json.dumps(history_metrics, ensure_ascii=False) + "\n")
+
+    # Архів КОЖНОЇ оціненої моделі (крок ④) — ціль для відкату
+    archive_model(models_dir, ensemble, list(X_train.columns),
+                  metrics={"temporal_pr_auc": float(pr_auc),
+                           "brier": float(brier_value), **meta},
+                  tag="antifragile_softvoting")
+
+    # Запис у best_model — у `champion.maybe_promote` (те саме місце, що
+    # й у train_xgboost): правило приймання не має бути розкиданим.
+    promoted = maybe_promote(
+        models_dir, ensemble, list(X_train.columns), decision,
+        metrics={"temporal_pr_auc": float(pr_auc),
+                 "brier": float(brier_value), **meta},
+    )
+
+    if promoted:
+        d = decision["details"]
+        logger.info(
+            f"🏆 CHALLENGER ПЕРЕМІГ! PR-AUC {d['candidate_pr_auc']:.4f} >= "
+            f"{d['baseline_model']} {d['baseline_pr_auc']:.4f} + "
+            f"{d['min_improvement']} = {d['required_pr_auc']:.4f}"
+        )
+        logger.info("✅ Новий ансамбль став чемпіоном.")
     else:
-        try:
-            from src.ml.predictor import _safe_model_load
-            current_best = _safe_model_load(best_model_path)
+        logger.info(
+            f"🛡️ CHAMPION ЗАХИСТИВ ТИТУЛ! Рішення гейту: "
+            f"{decision['reason']} — {decision['details']}"
+        )
+        logger.info(
+            "Нову модель збережено лише в registry. Продакшен "
+            "продовжує використовувати стару."
+        )
 
-            # Безпечна перевірка старого формату
-            if isinstance(current_best, dict) and "rf" in current_best:
-                rf_old, xgb_old = current_best["rf"], current_best["xgb"]
-                w_old = current_best.get("weights", (0.5, 0.5))
-                old_proba = (
-                    w_old[0] * rf_old.predict_proba(X_test)[:, 1] + w_old[1] * xgb_old.predict_proba(X_test)[:, 1]
-                )
-            else:
-                # Старий StackingClassifier формат
-                old_proba = current_best.predict_proba(X_test)[:, 1]
-
-            current_auc = average_precision_score(y_test, old_proba)
-            print(f"\n📈 Порівняння: Поточний лідер PR-AUC = {current_auc:.4f} vs Новий = {pr_auc:.4f}")
-            if pr_auc >= current_auc:
-                print("🏆 Новий ансамбль очолив лідерство!")
-                with open(best_model_path, "wb") as f:
-                    joblib.dump(ensemble, f)
-            else:
-                print("🏆 Поточний лідер зберіг першість!")
-        except Exception as e:
-            logger.warning(f"Не вдалось порівняти з попереднім лідером: {e}. Записую новий як лідера.")
-            with open(best_model_path, "wb") as f:
-                joblib.dump(ensemble, f)
-
+    best_model_path = models_dir / "best_model.pkl"
 
     with open(models_dir / "feature_names.pkl", "wb") as f:
         joblib.dump(list(X_train.columns), f)
 
     # Генеруємо HMAC підпис
     # import hmac, os
+    # Підпис — ЛИШЕ якщо best_model існує. До етапа 35 він створювався
+    # безумовно, і за відсутності best_model падав з FileNotFoundError
+    # (гейт відмовився — а код все одно ліз писати підпис).
     signature_path = models_dir / "best_model.sig"
-    # Етап 27: ключ — з ЄДИНОГО джерела (artifact_guard), а не os.getenv:
-    # інакше підпис і перевірка розходяться, і валідна модель відкидається.
-    from src.ml.artifact_guard import get_signing_key
+    if best_model_path.exists():
+        # Етап 27: ключ — з ЄДИНОГО джерела (artifact_guard), а не os.getenv:
+        # інакше підпис і перевірка розходяться, і валідна модель відкидається.
+        from src.ml.artifact_guard import get_signing_key
 
-    secret = get_signing_key()
-    sig = hmac.new(secret, best_model_path.read_bytes(), hashlib.sha256).digest()
-    signature_path.write_bytes(sig)
+        secret = get_signing_key()
+        sig = hmac.new(secret, best_model_path.read_bytes(), hashlib.sha256).digest()
+        signature_path.write_bytes(sig)
+        logger.info("🔒 Криптографічні хеші згенеровано.")
+    else:
+        logger.warning(
+            "⚠️ best_model відсутній (гейт відмовив) — підпис не створено."
+        )
 
-    logger.info("🔒 Криптографічні хеші згенеровано. Тренування завершено!")
+    logger.info("Тренування завершено.")
 
 
 if __name__ == "__main__":

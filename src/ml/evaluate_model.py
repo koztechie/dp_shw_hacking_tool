@@ -36,6 +36,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from config.settings import SETTINGS  # noqa: E402
+# Етап 35, крок ②: data_hash / feature_set_version / split_strategy
+from src.ml.champion import dataset_metadata  # noqa: E402
 from src.logger import logger  # noqa: E402
 
 # Зафіксоване значення F11 (logs/bootstrap_10k.log, 2026-07-04).
@@ -380,6 +382,8 @@ def evaluate_all() -> dict:
         "win_rate": round(float(y.mean()), 4),
         "n_prehoc_features": int(X.shape[1]),
         "bootstrap_replicates": BOOTSTRAP_REPLICATES,
+        # Етап 35, крок ②: метадані — щоб запис був відтворюваним
+        **dataset_metadata(X, y, "temporal_80_20"),
     }
     return results
 
