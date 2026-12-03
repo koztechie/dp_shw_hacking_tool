@@ -55,3 +55,31 @@ def test_training_status_message_matches_the_numbers(client):
         pytest.skip("БД недоступна в цьому прогоні — значення невідомі")
     assert f"зібрано {projects}" in data["message"]
     assert str(max(0, TARGET_PROJECTS - projects)) in data["message"]
+
+
+def test_training_page_renders_with_stage36_elements(client):
+    """Сторінка тренування рендериться з елементами етапа 36.
+
+    **Чому окремий тест:** я помилково лишив незакритий `<div>` при
+    додаванні секції дрейфу — Jinja віддав би 200 і з битою розміткою,
+    і UI зламався б непомітно для тестів, які перевіряють лише код
+    відповіді.
+    """
+    resp = client.get("/training")
+    assert resp.status_code == 200
+    html = resp.text
+
+    # ① Причина готовності (не загальна фраза «рекомендуємо»)
+    assert 'id="retrain-reason"' in html
+    # ② Секція дрейфу зі сповіщенням і пропозицією
+    assert 'id="drift-section"' in html
+    assert 'id="drift-notification"' in html
+    assert 'id="drift-proposal"' in html
+    # JS має читати поля, які віддає /ml/retrain-check
+    assert "readiness_text" in html
+    assert "data.drift" in html
+    # Баланс тегів: незакритий div ламає всю розмітку нижче
+    assert html.count("<div") == html.count("</div>"), (
+        f"незбалансовані div: {html.count('<div')} відкрито, "
+        f"{html.count('</div>')} закрито"
+    )

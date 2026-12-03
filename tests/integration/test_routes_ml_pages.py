@@ -270,6 +270,123 @@ def test_retrain_check_returns_json(client):
     assert "suggest_retrain" in body
 
 
+def test_feedback_triggers_retrain_readiness(client):
+    """Приймання етапа 36: штучний запис у `feedback` запускає
+    «є готовність до перенавчання» у `/ml/retrain-check`.
+
+    **Чому це важливо:** до етапа 36 `feedback` НЕ враховувався взагалі —
+    система реагувала лише на нові хакатони. Тобто вона могла накопичити
+    десятки «програв/виграв» і не перенавчитись: не вчилась з реальних
+    результатів, а з моків.
+
+    Тест ізолює саме feedback-тригер: `has_model=True` (фікстура
+    `mock_ml_model`), тож тригер «моделі немає» не маскує результат.
+    """
+    import duckdb
+
+    from src.db import get_connection
+    from src.ml.retrain_policy import FEEDBACK_THRESHOLD
+
+    # Прибираємо мітку останнього тренування: вона може лишитись від
+    # іншого тесту (`test_data_dir` СЕСІЙНИЙ), і тоді фільтр
+    # `created_at > last` відкинув би наші свіжі факти — тест став би
+    # залежним від порядку виконання.
+    from config.settings import SETTINGS
+    from pathlib import Path as _P
+
+    _P(SETTINGS.models_dir, "last_train_time.txt").unlink(missing_ok=True)
+
+    # Досить фактів, щоб перебити поріг
+    con = get_connection(read_only=False)
+    for i in range(FEEDBACK_THRESHOLD):
+        pid = f"fb_trigger_{i}"
+        con.execute(
+            """INSERT INTO predictions (id, hackathon_url, generated_at,
+                   idea_1_title, idea_1_description, idea_1_score,
+                   idea_2_title, idea_2_description, idea_2_score,
+                   idea_3_title, idea_3_description, idea_3_score,
+                   selected_idea, techspec)
+               VALUES (?, 'http://x.devpost.com/', current_timestamp,
+                       'a','b',0.5,'c','d',0.5,'e','f',0.5,1,NULL)""",
+            [pid],
+        )
+        con.execute(
+            "INSERT INTO feedback VALUES (?, TRUE, 1, current_timestamp)",
+            [pid],
+        )
+    con.commit()
+    con.close()
+
+    resp = client.get("/ml/retrain-check")
+    assert resp.status_code == 200
+    body = resp.json()
+
+    readiness = body["readiness"]
+    assert readiness["ready"] is True, (
+        f"feedback-тригер не спрацював: {readiness}"
+    )
+    assert any("фактів feedback" in r for r in readiness["reasons"]), (
+        f"серед причин немає feedback: {readiness['reasons']}"
+    )
+    assert readiness["facts"]["new_feedback"] >= FEEDBACK_THRESHOLD
+    # Готове речення для UI — не JSON
+    assert "готовність" in body["readiness_text"]
+
+
+def test_retrain_check_reports_drift_with_action(client):
+    """Приймання етапа 36: PSI-поріг тригерить СТАН (сповіщення + пропозиція).
+
+    До етапа `detect_drift()` лише логував `logger.info` і повертав bool —
+    це не дія: ніхто не бачив сповіщення. Тепер маршрут віддає готовий
+    текст сповіщення і готову пропозицію перенавчання.
+    """
+    resp = client.get("/ml/retrain-check")
+    assert resp.status_code == 200
+    drift = resp.json()["drift"]
+
+    for key in ("drifted", "checked", "psi", "psi_threshold",
+                "notification", "proposal"):
+        assert key in drift, f"відповідь не містить {key}"
+
+    if drift["checked"] and drift["drifted"]:
+        # Дія: число + сповіщення + конкретний крок
+        assert drift["psi"] is not None
+        assert drift["psi"] > drift["psi_threshold"]
+        assert "PSI" in drift["notification"]
+        assert "перенавчити" in drift["proposal"]
+    else:
+        # Чесна невизначеність, а не «дрейфу немає» навіть коли не перевірили
+        assert drift["notification"] is None
+
+
+def test_retrain_check_cooldown_suppresses_button_but_not_facts(client):
+    """Кулдаун ховає КНОПКУ, а не факти.
+
+    Якщо кулдаун приховував би й `readiness`, користувач не зрозумів би,
+    ЧОМУ кнопка недоступна, — і це була б ще одна форма неправди в UI.
+    """
+    from config.settings import SETTINGS
+    from pathlib import Path as _P
+
+    # Робимо так, ніби тренування було щойно
+    cooldown = _P(SETTINGS.models_dir) / "last_train_time.txt"
+    cooldown.parent.mkdir(parents=True, exist_ok=True)
+    import time as _t
+
+    cooldown.write_text(str(_t.time()), encoding="utf-8")
+
+    resp = client.get("/ml/retrain-check")
+    body = resp.json()
+
+    assert body["cooldown_active"] is True
+    assert body["suggest_retrain"] is False, "кулдаун має ховати кнопку"
+    # АЛЕ факти лишаються чесними
+    assert "readiness" in body and "readiness_text" in body
+    assert isinstance(body["readiness"]["ready"], bool)
+
+    cooldown.unlink(missing_ok=True)
+
+
 @patch("src.api.routes_ml.run_ml_pipeline")
 def test_retrain_starts_background_task(mock_pipeline, client):
     resp = client.post("/ml/retrain")

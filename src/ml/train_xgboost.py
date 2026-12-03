@@ -120,8 +120,9 @@ def train_xgboost():
         "f1_score": round(float(best_f1), 4),
         "best_threshold": round(float(best_threshold), 4)
     }
-    log_experiment("XGBoost_SMOTETomek", params, metrics, xgb_model)
-    
+    # `log_experiment` викликається НИЖЧЕ, після `archive_model`: щоб
+    # передати вже підписаний шлях (етап 35) і не створювати другу,
+    # непідписану копію моделі в registry.
     print(f"Базовий Win Rate у вибірці: {y.mean():.4f}")
 
     # Зберігаємо модель
@@ -148,7 +149,10 @@ def train_xgboost():
     )
 
     baselines = read_baselines(metrics_file)
-    candidate_metrics = {"pr_auc": float(pr_auc), "brier": candidate_brier}
+    # `brier_cv`, а не `brier`: виміряно на StratifiedKFold, як і
+    # `cv_pr_auc` (див. BRIER_KEY_BY_METRIC) — інакше гейт порівняв би
+    # CV-Brier з темпоральним Brier baseline.
+    candidate_metrics = {"pr_auc": float(pr_auc), "brier_cv": candidate_brier}
     decision = decide_champion(candidate_metrics, baselines)
     meta = dataset_metadata(X, y, "stratified_kfold_5")
 
@@ -158,7 +162,7 @@ def train_xgboost():
         "timestamp": datetime.now().isoformat(),
         "model": "xgboost_smotetomek",
         "cv_pr_auc": float(pr_auc),
-        "brier": None if candidate_brier is None else float(candidate_brier),
+        "brier_cv": None if candidate_brier is None else float(candidate_brier),
         "f1_score": float(best_f1),
         "data_samples": int(len(y)),
         **meta,
@@ -172,11 +176,20 @@ def train_xgboost():
     # Архів КОЖНОЇ оціненої моделі (крок ④): відкат має мати до чого
     # відкотитись, а за суворого гейту промоцій може бути мало. Обмежено
     # REGISTRY_MAX_MODELS, тому архів не роздуватиме data/.
-    archive_model(
+    archived = archive_model(
         models_dir, xgb_model, list(X.columns),
         metrics={"cv_pr_auc": float(pr_auc), "brier": candidate_brier,
                  "f1_score": float(best_f1), **meta},
         tag="xgboost_smotetomek",
+    )
+
+    # ③ Етап 36: коже тренування пише рядок «гіпотеза -> результат».
+    # Гіпотеза — НЕ параметри, а те, що намагаємось довести.
+    log_experiment(
+        "XGBoost_SMOTETomek", params, metrics,
+        hypothesis="SMOTETomek + XGBoost (CV) б'є baseline: "
+                   "PR-AUC >= baseline + 0.02 і Brier не гірший",
+        model_path=archived,
     )
 
     # Запис у best_model — у `champion.maybe_promote`: правило приймання
@@ -185,7 +198,7 @@ def train_xgboost():
     # тестоване місце, яке відмовляється записувати, якщо гейт не пройшов.
     promoted = maybe_promote(
         models_dir, xgb_model, list(X.columns), decision,
-        metrics={"cv_pr_auc": float(pr_auc), "brier": candidate_brier, **meta},
+        metrics={"cv_pr_auc": float(pr_auc), "brier_cv": candidate_brier, **meta},
     )
 
     if promoted:

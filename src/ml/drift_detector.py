@@ -77,15 +77,44 @@ def trigger_retraining():
         logger.error(f"Помилка автоматичного перетренування: {e}")
 
 
-def detect_drift() -> bool:
-    """
-    Виявляє Data Drift за допомогою:
-    - KS-test для числових ознак
-    - Chi-squared test для категоріальних ознак
-    - Population Stability Index (PSI) для загальної стабільності
+# Поріг значного дрейфу (етап 36, крок ②). Раніше був «магічним числом»
+# усередині функції — його не можна було ні цитувати в сповіщенні, ні
+# перевірити тестом. Тепер це ім'я, яке використовують і код, і UI.
+PSI_THRESHOLD = 0.2
+
+# Мінімум рядків для статистично значущої перевірки. Менше — KS/Chi2
+# дають ненадійні p-значення, і «дрейф» був би шумом.
+MIN_ROWS_FOR_DRIFT = 500
+
+
+def assess_drift() -> dict:
+    """Оцінює Data Drift і повертає ГОТОВУ ДІЮ, а не просто bool (етап 36).
+
+    **Чому окрема функція від `detect_drift()`:** до етапа 36 дрейф був
+    «не просто лог» — `logger.info(...)` і `return True`. Це не дія:
+    ніхто не бачив сповіщення, і пропозиції перенавчання не існувало.
+    Тепер результат містить **готовий текст сповіщення** і **готову
+    пропозицію** — їх може показати UI і віддати `/ml/retrain-check`.
+
+    Повертає:
+        drifted            чи є значний дрейф
+        psi / psi_threshold        числове обґрунтування
+        drift_count / drift_threshold, drifted_features
+        notification       текст сповіщення (або None)
+        proposal           текст пропозиції перенавчання (або None)
+        checked            False, якщо перевірити не вдалося (БД/мало даних)
+        note               чому не вдалося / деталі
     """
     try:
-        con = duckdb.connect(DB_PATH, read_only=True)
+        # `get_connection()` з src.db, а НЕ `duckdb.connect(DB_PATH)`:
+        # `DB_PATH` — імпорт ЗНАЧЕННЯ на момент імпорту, і він НЕ пов'язаний
+        # з `SETTINGS.db_path` (який перемикають тести). Через такий самий
+        # розрив етапи 31/34 читали виробничу БД там, де мали читати
+        # тестову — тут він давав повільний прогін і ізоляцію, що не
+        # працює (KS/Chi2/PSI на 5845 реальних рядках у кожному тесті).
+        from src.db import get_connection
+
+        con = get_connection(read_only=True)
         df = con.execute("""
             SELECT f.description_length, f.tech_count, f.novelty_score, f.prize_numeric,
                    f.uses_sponsor_tech, f.has_video_demo, f.has_github, p.likes, p.scraped_at
@@ -94,15 +123,34 @@ def detect_drift() -> bool:
             ORDER BY p.scraped_at DESC
         """).fetchdf()
     except Exception as e:
-        # АНТИКРИХКІСТЬ: Блокування під час запису є штатною ситуацією для DuckDB
+        # АНТИКРИХКІСТЬ: Блокування під час запису є штатною ситуацією для DuckDB.
+        # Це НЕ дрейф — ми просто не змогли перевірити. `checked=False`
+        # відрізняє «перевірив і дрейфу немає» від «не перевірив»:
+        # підмінювати одне іншим = хибне «здоров'я».
         logger.info(f"База тимчасово зайнята під час перевірки дрейфу (обробку пропущено): {e}")
-        return False
+        return {
+            "drifted": False, "checked": False, "psi": None,
+            "psi_threshold": PSI_THRESHOLD, "drift_count": None,
+            "drift_threshold": None, "drifted_features": [],
+            "notification": None, "proposal": None,
+            "note": f"перевірити не вдалося (БД зайнята): {e}",
+        }
     finally:
         if "con" in locals():
-            con.close()
+            import contextlib as _ctx
 
-    if len(df) < 500:
-        return False
+            with _ctx.suppress(Exception):
+                con.close()
+
+    if len(df) < MIN_ROWS_FOR_DRIFT:
+        return {
+            "drifted": False, "checked": False, "psi": None,
+            "psi_threshold": PSI_THRESHOLD, "drift_count": None,
+            "drift_threshold": None, "drifted_features": [],
+            "notification": None, "proposal": None,
+            "note": f"мало даних для перевірки: {len(df)} < "
+                    f"{MIN_ROWS_FOR_DRIFT}",
+        }
 
     df = df.fillna(0)
 
@@ -149,15 +197,52 @@ def detect_drift() -> bool:
     # 2. PSI > 0.2 (значний дрейф)
     drift_threshold = max(3, int(len(numeric_features + categorical_features) * 0.3))
 
-    if drift_count >= drift_threshold or psi_score > 0.2:
-        logger.info(
-            f"📊 Виявлено дрейф: {drift_count} ознак змінились, PSI={psi_score:.3f}. "
-            f"Дрейфуючі: {drifted_features}"
-        )
-        return True
+    drifted = drift_count >= drift_threshold or psi_score > PSI_THRESHOLD
 
-    logger.info(f"✅ Дані стабільні. Drift count: {drift_count}, PSI={psi_score:.3f}")
-    return False
+    if drifted:
+        # Конкретна дія (етап 36, крок ②): СПОВІЩЕННЯ + ПРОПОЗИЦІЯ, а не
+        # лише `logger.info`. Рівень WARNING — бо це сигнал до дії, а не
+        # інформаційне повідомлення; раніше такі повідомлення тонули в лозі.
+        notification = (
+            f"⚠️ Дрейф даних: PSI={psi_score:.3f} > порога {PSI_THRESHOLD} "
+            f"({drift_count}/{drift_threshold} ознак змінились). "
+            f"Дрейфуючі: {', '.join(drifted_features) or '—'}"
+        )
+        proposal = (
+            "🔁 Пропозиція: перенавчити модель — дані більше не відповідають "
+            "тим, на яких вона навчалась (/ml/retrain)."
+        )
+        logger.warning(notification)
+        logger.warning(proposal)
+    else:
+        notification = None
+        proposal = None
+        logger.info(
+            f"✅ Дані стабільні. Drift count: {drift_count}, PSI={psi_score:.3f}"
+        )
+
+    return {
+        "drifted": drifted,
+        "checked": True,
+        "psi": round(float(psi_score), 4),
+        "psi_threshold": PSI_THRESHOLD,
+        "drift_count": int(drift_count),
+        "drift_threshold": int(drift_threshold),
+        "drifted_features": drifted_features,
+        "notification": notification,
+        "proposal": proposal,
+        "note": None,
+    }
+
+
+def detect_drift() -> bool:
+    """Тонка обгортка над `assess_drift()` для наявних споживачів.
+
+    Залишена тому, що `evaluate_model` і `/ml/retrain-check` потребують
+    ЛИШЕ булевого відповіді. Новий код має викликати `assess_drift()` —
+    там є і число, і готова дія.
+    """
+    return bool(assess_drift().get("drifted"))
 
 
 if __name__ == "__main__":

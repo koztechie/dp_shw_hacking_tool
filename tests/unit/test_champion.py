@@ -31,11 +31,16 @@ from src.ml.champion import (
 )
 
 # Реальний baseline з metrics_history (етап 31): logreg cv=0.467
+# Два Brier на кожен baseline: `brier_cv` (StratifiedKFold) і `brier`
+# (темпоральний) — бо гейт порівнює ЛИШЕ в межах того самого спліту
+# (див. `champion.BRIER_KEY_BY_METRIC`). Значення — виміряні в етапах 31/36.
 REAL_BASELINES = {
     "baseline_logreg": {"model": "baseline_logreg", "cv_pr_auc": 0.467,
-                        "temporal_pr_auc": 0.0196, "brier": 0.05},
+                        "temporal_pr_auc": 0.0196,
+                        "brier_cv": 0.1296, "brier": 0.1086},
     "baseline_constant": {"model": "baseline_constant", "cv_pr_auc": 0.1912,
-                          "temporal_pr_auc": 0.0291, "brier": 0.06},
+                          "temporal_pr_auc": 0.0291,
+                          "brier_cv": 0.1541, "brier": 0.1419},
 }
 
 
@@ -102,11 +107,26 @@ def test_worsened_model_does_not_replace_champion(tmp_path, monkeypatch):
 
 
 def test_gate_rejects_worse_brier(tmp_path):
-    """PR-AUC пройшов, але Brier гірший -> відмова (друга умова правила)."""
-    d = decide_champion({"pr_auc": 0.99, "brier": 0.90}, REAL_BASELINES)
+    """PR-AUC пройшов, але Brier гірший -> відмова (друга умова правила).
+
+    **Ключ Brier залежить від `metric_key`** (`brier_cv` для CV-режиму,
+    `brier` для темпорального): порівнювати CV-Brier з темпоральним було б
+    нечесно — різні вибірки (той самий урок, що й для PR-AUC).
+    """
+    d = decide_champion({"pr_auc": 0.99, "brier_cv": 0.90}, REAL_BASELINES)
     assert d["promote"] is False
     assert d["reason"] == "brier_worse"
     assert d["details"]["brier_condition_applied"] is True
+    assert d["details"]["brier_key"] == "brier_cv"
+
+    # Той самий кандидат у темпоральному режимі шукає ІНШИЙ ключ
+    d2 = decide_champion({"pr_auc": 0.99, "brier_cv": 0.90}, REAL_BASELINES,
+                         metric_key="temporal_pr_auc")
+    assert d2["details"]["brier_key"] == "brier"
+    # Ключа `brier` у кандидата немає -> умова ЧЕСНО не застосовується,
+    # а не мовчки пропускається
+    assert d2["details"]["brier_condition_applied"] is False
+    assert d2["details"]["brier_not_applied_reason"]
 
 
 def test_gate_refuses_without_baseline(tmp_path):

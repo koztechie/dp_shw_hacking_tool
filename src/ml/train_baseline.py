@@ -107,6 +107,10 @@ def _logreg_pr_auc(X_train, y_train, X_test, y_test, return_proba=False):
     """
     import warnings
 
+    import warnings
+
+    import numpy as np
+
     from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import average_precision_score
 
@@ -143,6 +147,11 @@ def _f1_at_05(y_test, proba=None, constant_rate=None):
 
 def evaluate_baselines() -> dict:
     """Навчає обидва baseline і повертає їхні метрики (без запису в файл)."""
+    import warnings
+
+    import numpy as np
+
+    from sklearn.linear_model import LogisticRegression
     from sklearn.model_selection import StratifiedKFold
 
     X, y = _load_prehoc_dataset()
@@ -155,6 +164,38 @@ def evaluate_baselines() -> dict:
 
     # ── Оцінка A: StratifiedKFold(5) — так само, як train_xgboost ──────
     skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+
+    # Brier на CV (out-of-fold) — етап 36. Потрібен, бо гейт чемпіона
+    # порівнює Brier ЛИШЕ в межах того самого спліту
+    # (`champion.BRIER_KEY_BY_METRIC`): `train_xgboost` вимірює його на
+    # StratifiedKFold, тож і baseline мусить мати саме `brier_cv` —
+    # інакше умова «Brier не гірший» пропускається, а гейт працює на
+    # половині правил (без Brier).
+    from sklearn.model_selection import cross_val_predict as _cv_predict
+
+    def _oof_proba(model):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return _cv_predict(model, X, y, cv=skf, method="predict_proba",
+                               n_jobs=1)[:, 1]
+
+    _rate_oof = np.array([float(y.iloc[tr].mean())
+                          for tr, _ in skf.split(X, y)])
+    # Рівень частоти для кожного фолда — використовуємо TRAIN-частоту
+    # фолда, як і в `_constant_pr_auc` (константа не може «бачити» тест).
+    _const_oof = np.empty(len(y), dtype=float)
+    for tr, te in skf.split(X, y):
+        _const_oof[te] = float(y.iloc[tr].mean())
+
+    _logreg_oof = _oof_proba(
+        LogisticRegression(max_iter=1000, random_state=42)
+    )
+
+    from sklearn.metrics import brier_score_loss as _brier
+
+    brier_cv_const = float(_brier(y, _const_oof))
+    brier_cv_logreg = float(_brier(y, _logreg_oof))
+
     cv_const, cv_logreg, cv_f1_const, cv_f1_logreg = [], [], [], []
     for train_idx, test_idx in skf.split(X, y):
         X_tr, X_te = X.iloc[train_idx], X.iloc[test_idx]
@@ -196,12 +237,15 @@ def evaluate_baselines() -> dict:
             # Етап 35: Brier на тому самому temporal тесті, що й
             # temporal_pr_auc — гейт порівнює саме його.
             "brier": round(brier_const, 4),
+            # Етап 36: Brier на CV (out-of-fold) — для `train_xgboost`
+            "brier_cv": round(brier_cv_const, 4),
         },
         "baseline_logreg": {
             "cv_pr_auc": round(float(sum(cv_logreg) / len(cv_logreg)), 4),
             "temporal_pr_auc": round(float(t_logreg), 4),
             "f1_score": round(float(sum(cv_f1_logreg) / len(cv_f1_logreg)), 4),
             "brier": round(brier_logreg, 4),
+            "brier_cv": round(brier_cv_logreg, 4),
         },
         # Етап 35, крок ②: метадані для відтворюваності запису
         "_metadata": dataset_metadata(X, y, "temporal_80_20"),
@@ -232,6 +276,7 @@ def write_metrics(results: dict) -> Path:
             "temporal_pr_auc": m["temporal_pr_auc"],
             "f1_score": m["f1_score"],
             "brier": m["brier"],
+            "brier_cv": m["brier_cv"],
             "data_samples": results["n_samples"],
             "n_prehoc_features": results["n_features"],
             "win_rate": results["win_rate"],

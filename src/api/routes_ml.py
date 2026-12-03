@@ -211,7 +211,27 @@ async def recommend_hackathon(request: Request):
 
 @router.get("/ml/retrain-check")
 async def retrain_check():
-    suggest_retrain = False
+    """Чи є готовність до перенавчання (етапи 33/36 PLAN_64).
+
+    **Джерело рішення — `retrain_policy.assess_readiness`, а не `if` тут:**
+    політика має бути тестованою без HTTP і без БД. Цей маршрут лише
+    ЗБИРАЄ ФАКТИ (хакатони, feedback, час, дрейф) і віддає їх політиці.
+
+    Три незалежні тригери (див. `src/ml/retrain_policy.py`):
+      * немає моделі;
+      * назбиралось >= 10 нових фактів `feedback` АБО минуло >= 14 днів
+        (до етапа 36 `feedback` НЕ враховувався взагалі — система не
+        вчилась з реальних результатів);
+      * виявлено дрейф (PSI > 0.2) — з ГОТОВИМ сповіщенням і пропозицією,
+        а не лише `logger.info`.
+    """
+    from src.ml.drift_detector import assess_drift
+    from src.ml.retrain_policy import (
+        assess_readiness,
+        count_new_feedback,
+        format_readiness,
+    )
+
     current_count = 0
     try:
         import duckdb
@@ -231,44 +251,65 @@ async def retrain_check():
             last_count = int(count_file.read_text(encoding="utf-8").strip())
 
     has_model = (Path(SETTINGS.models_dir) / "best_model.pkl").exists()
-    # import time as _time
+
+    # Кулдаун: після тренування 10 хв не пропонуємо (інакше сторінка
+    # одразу запропонувала б перенавчитись знову).
     cooldown_file = Path(SETTINGS.models_dir) / "last_train_time.txt"
+    cooldown_active = False
     if cooldown_file.exists():
         with contextlib.suppress(BaseException):
-            if (
+            cooldown_active = (
                 _time.time() - float(cooldown_file.read_text(encoding="utf-8").strip())
                 < 600
-            ):
-                return JSONResponse(
-                    {
-                        "hackathons": current_count,
-                        "last_train_count": last_count,
-                        "suggest_retrain": False,
-                    }
-                )
+            )
 
-    if not has_model:
-        suggest_retrain = True
-    elif current_count > last_count:
-        delta = current_count - last_count
-        if delta >= 20:
-            suggest_retrain = True
-        else:
-            from src.ml.drift_detector import detect_drift
+    # Факти (етап 36). `new_feedback = -1` означає «не вдалося виміряти» —
+    # політика тоді НЕ використовує feedback-тригер (чесність: ми не
+    # вигадуємо «0 фактів» на місці невідомості).
+    new_feedback, days_since_train = count_new_feedback(SETTINGS.models_dir)
+    drift_info = assess_drift()
 
-            if delta >= 5 and detect_drift():
-                suggest_retrain = True
-
-    return JSONResponse(
-        {
-            "hackathons": current_count,
-            "last_train_count": last_count,
-            "suggest_retrain": suggest_retrain,
-        }
+    readiness = assess_readiness(
+        has_model=has_model,
+        new_feedback=new_feedback,
+        days_since_train=days_since_train,
+        drift=bool(drift_info.get("drifted")),
+        new_hackathons=current_count - last_count,
     )
+
+    # Кулдаун впливає ЛИШЕ на `suggest_retrain` (кнопку), а не на самі
+    # факти: `readiness` показує правду про дані навіть у кулдауні, інакше
+    # користувач не зрозумів би, ЧОМУ кнопка недоступна.
+    suggest = bool(readiness["ready"]) and not cooldown_active
+
+    return JSONResponse({
+        "hackathons": current_count,
+        "last_train_count": last_count,
+        "suggest_retrain": suggest,
+        "cooldown_active": cooldown_active,
+        # ① Готовність: чесний перелік спрацювалих тригерів
+        "readiness": readiness,
+        "readiness_text": format_readiness(readiness),
+        # ② Дрейф: число + готове сповіщення + готова пропозиція
+        "drift": {
+            "drifted": bool(drift_info.get("drifted")),
+            "checked": bool(drift_info.get("checked")),
+            "psi": drift_info.get("psi"),
+            "psi_threshold": drift_info.get("psi_threshold"),
+            "notification": drift_info.get("notification"),
+            "proposal": drift_info.get("proposal"),
+            "note": drift_info.get("note"),
+        },
+    })
 
 
 def run_ml_pipeline():
+    """Повний цикл: ознаки -> тренування -> мітки часу/кількості.
+
+    Викликається у фоні (`BackgroundTasks`), тому його результат НЕ
+    потрапляє у відповідь POST /ml/retrain — звіт там чесно є
+    «останнім завершеним» (етап 35, крок ③).
+    """
     try:
         from src.analyzer.batch_features import run_batch_feature_extraction
         from src.ml.train_ensemble import train_ensemble
@@ -282,7 +323,8 @@ def run_ml_pipeline():
         count_file = Path(SETTINGS.models_dir) / "last_train_count.txt"
         count_file.parent.mkdir(parents=True, exist_ok=True)
         count_file.write_text(str(current_count), encoding="utf-8")
-        # import time as _time
+        # Мітка часу — нею користується політика перенавчання (етап 36):
+        # «минуло 14 днів?» і «скільки фактів feedback ПІСЛЯ тренування?»
         (Path(SETTINGS.models_dir) / "last_train_time.txt").write_text(
             str(_time.time()), encoding="utf-8"
         )

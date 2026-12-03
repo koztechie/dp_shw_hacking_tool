@@ -416,6 +416,19 @@ MIGRATIONS = [
            github_stars = NULL, repo_size = NULL, repo_issues = NULL;
     UPDATE features SET github_metrics_available = FALSE;
     """,
+    # v8: Гіпотеза тренування (етап 36 PLAN_64).
+    #
+    # Коже тренування має писати рядок «гіпотеза / результат». Раніше в
+    # `experiments` були лише `hyperparameters` (параметри) і `metrics`
+    # (числа) — але ГІПОТЕЗА це інше питання: «ЩО я намагався довести?»
+    # (напр. «SMOTE+XGBoost б'є baseline»). Без неї історія експериментів
+    # стає просто набором чисел, і неможливо відповісти «чи справдилась
+    # гіпотеза» — тобто замикається цикл навчання (етап 36).
+    #
+    # `IF NOT EXISTS` — ідемпотентно (як і решта міграцій після v0).
+    """
+    ALTER TABLE experiments ADD COLUMN IF NOT EXISTS hypothesis VARCHAR;
+    """,
 ]
 
 def reset_training_tables(con) -> dict:
