@@ -29,6 +29,19 @@ from src.logger import logger
 # але порівняння — з baseline, а не з «попереднім лідером» (див. докстрінг).
 MIN_PR_AUC_IMPROVEMENT = 0.02
 
+# Яке поле Brier порівнювати для кожного режиму оцінки.
+#
+# **Чому це окремо, а не просто `brier`:** до виправлення `train_xgboost`
+# (CV, out-of-fold) записував `brier=0.068`, а baseline мав `brier` з
+# ТЕМПОРАЛЬНОГО тесту (~0.05) — гейт порівнював цифри з РІЗНИХ вибірок.
+# Те саме правило «не змішувати спліти», що й для PR-AUC (див.
+# `metric_key`), застосовано і до Brier: кожна метрика має пару
+# «метрика + спліт».
+BRIER_KEY_BY_METRIC = {
+    "cv_pr_auc": "brier_cv",
+    "temporal_pr_auc": "brier",
+}
+
 # Скільки моделей тримати в registry. Архів без обмеження роздував би
 # `data/` необмежено (кожна модель ~0.5-6 МБ). Кап робить збиток
 # обмеженим: старіші за N моделі відкидаються, але останні N завжди є.
@@ -172,10 +185,13 @@ def decide_champion(candidate: dict, baselines: dict,
     cand_pr = float(candidate.get("pr_auc", candidate.get(metric_key, 0.0)))
     threshold = base_pr + MIN_PR_AUC_IMPROVEMENT
 
-    # Brier: нижче = краще. Якщо у baseline його немає — умова не
-    # застосовується, але ми чесно це фіксуємо в details.
-    base_brier = ref.get("brier")
-    cand_brier = candidate.get("brier")
+    # Brier: нижче = краще, і ПОРІВНЮЄТЬСЯ ЛИШЕ З ТИМ САМИМ СПЛІТОМ
+    # (див. BRIER_KEY_BY_METRIC). Якщо в когось поля немає — умова не
+    # застосовується, і ми чесно це фіксуємо в details, а не рахуємо
+    # за замовчуванням (тихо пропущена умова = гейт з половиною правил).
+    brier_key = BRIER_KEY_BY_METRIC.get(metric_key, "brier")
+    base_brier = ref.get(brier_key)
+    cand_brier = candidate.get(brier_key)
     brier_ok = True
     if base_brier is not None and cand_brier is not None:
         brier_ok = float(cand_brier) <= float(base_brier)
@@ -200,9 +216,16 @@ def decide_champion(candidate: dict, baselines: dict,
             "baseline_pr_auc": round(base_pr, 6),
             "required_pr_auc": round(threshold, 6),
             "min_improvement": MIN_PR_AUC_IMPROVEMENT,
+            "brier_key": brier_key,
             "candidate_brier": None if cand_brier is None else round(float(cand_brier), 6),
             "baseline_brier": None if base_brier is None else round(float(base_brier), 6),
             "brier_condition_applied": base_brier is not None and cand_brier is not None,
+            "brier_not_applied_reason": (
+                None if (base_brier is not None and cand_brier is not None)
+                else f"немає `{brier_key}` у "
+                     f"{'кандидата' if cand_brier is None else 'baseline'} — "
+                     f"умова Brier пропущена, а не виконана за замовчуванням"
+            ),
         },
     }
 
@@ -251,17 +274,15 @@ def maybe_promote(models_dir, model, feature_names, decision: dict,
     import joblib
 
     joblib.dump(model, best)
-
-    # Підпис — той самий ключ, що й у верифікації (етап 27)
-    import hashlib as _hl
-    import hmac as _hm
-
-    from src.ml.artifact_guard import get_signing_key
-
-    (models_dir / "best_model.sig").write_bytes(
-        _hm.new(get_signing_key(), best.read_bytes(), _hl.sha256).digest()
-    )
     joblib.dump(list(feature_names), models_dir / "feature_names.pkl")
+
+    # Підписуємо ОБИДВА активні артефакти. Раніше підписувався лише
+    # `best_model`, і `feature_names.sig` не існував — гейт падав на
+    # ньому, щойно з'являвся перший чемпіон (див. sign_artifact).
+    from src.ml.artifact_guard import sign_artifact
+
+    sign_artifact(best)
+    sign_artifact(models_dir / "feature_names.pkl")
     logger.info(f"✅ Модель записано як чемпіона: {decision.get('reason')}")
     return True
 

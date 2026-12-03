@@ -69,6 +69,31 @@ def get_signing_key() -> bytes:
     return key.encode()
 
 
+def sign_artifact(path: Path | str) -> Path:
+    """Підписує артефакт HMAC-SHA256 і повертає шлях до підпису.
+
+    **Чому окрема функція (етап 36):** підписувати треба КОЖЕН активний
+    артефакт (`best_model.pkl` **і** `feature_names.pkl`), а раніше місця
+    запису робили це вручну для одного файлу — і `feature_names.sig`
+    не створювався. Це проявилось лише тепер: поки моделі не було
+    (етапи 27–35), `verify_active_artifacts` відповідав `absent` і не
+    перевіряв підписи. Як тільки чемпіон з'явився — гейт впав на
+    відсутньому `feature_names.sig`.
+
+    Ключ — з ЄДИНОГО джерела (`get_signing_key`), щоб підпис і
+    перевірка ніколи не розходились (урок етапа 27).
+    """
+    import hashlib
+    import hmac
+
+    path = Path(path)
+    sig = hmac.new(get_signing_key(), path.read_bytes(),
+                   hashlib.sha256).digest()
+    sig_path = path.with_suffix(".sig")
+    sig_path.write_bytes(sig)
+    return sig_path
+
+
 def verify_signature(file_path: Path, sig_path: Path) -> bool:
     """HMAC-SHA256 вмісту проти збереженого підпису. Відсутність = False."""
     if not sig_path.exists():

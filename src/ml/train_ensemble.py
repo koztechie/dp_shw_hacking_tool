@@ -231,7 +231,8 @@ def train_ensemble():
         joblib.dump(ensemble, f)
 
     metrics = {"pr_auc": round(float(pr_auc), 4), "f1_score": round(float(best_f1), 4)}
-    log_experiment("Antifragile_SoftVoting_RF_XGB", {"rf_weight": 0.4, "xgb_weight": 0.6}, metrics, ensemble)
+    # `log_experiment` викликається НИЖЧЕ, після `archive_model`, щоб
+    # передати вже підписаний шлях (етап 35) і не дублювати файл.
 
     # ── Етап 35: гейт чемпіона ─────────────────────────────────────────
     #
@@ -255,6 +256,7 @@ def train_ensemble():
 
     metrics_file = models_dir / "metrics_history.jsonl"
     baselines = read_baselines(metrics_file)
+    # `brier` (темпоральний) — відповідає `metric_key="temporal_pr_auc"`
     candidate_metrics = {"pr_auc": float(pr_auc), "brier": float(brier_value)}
     decision = decide_champion(candidate_metrics, baselines,
                                metric_key="temporal_pr_auc")
@@ -277,10 +279,20 @@ def train_ensemble():
         f.write(json.dumps(history_metrics, ensure_ascii=False) + "\n")
 
     # Архів КОЖНОЇ оціненої моделі (крок ④) — ціль для відкату
-    archive_model(models_dir, ensemble, list(X_train.columns),
-                  metrics={"temporal_pr_auc": float(pr_auc),
-                           "brier": float(brier_value), **meta},
-                  tag="antifragile_softvoting")
+    archived = archive_model(models_dir, ensemble, list(X_train.columns),
+                             metrics={"temporal_pr_auc": float(pr_auc),
+                                      "brier": float(brier_value), **meta},
+                             tag="antifragile_softvoting")
+
+    # ③ Етап 36: рядок «гіпотеза -> результат» для кожного тренування.
+    log_experiment(
+        "Antifragile_SoftVoting_RF_XGB",
+        {"rf_weight": 0.4, "xgb_weight": 0.6},
+        metrics,
+        hypothesis="Soft Voting (RF+XGB) з isotonic-калібруванням б'є "
+                   "baseline: temporal PR-AUC >= baseline + 0.02",
+        model_path=archived,
+    )
 
     # Запис у best_model — у `champion.maybe_promote` (те саме місце, що
     # й у train_xgboost): правило приймання не має бути розкиданим.

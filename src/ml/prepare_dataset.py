@@ -140,6 +140,22 @@ def prepare_dataset_full():
     leaked = set(NON_FEATURE_COLUMNS) & set(X.columns)
     assert not leaked, f"не-ознаки потрапили в X: {sorted(leaked)}"
 
+    # Етап 36: dtype-сумісність зі SMOTE.
+    #
+    # Знайдено під час запуску `train_xgboost` (наявний баг, не регресія):
+    # після етапа 24 три колонки стали **nullable Int32** (`readme_length`,
+    # `commit_count_48h`, `github_stars` — «відсутнє ≠ нуль», NULL замість 0).
+    # SMOTETomek інтерполює значення, а потім намагається повернути їх у
+    # ВХІДНИЙ dtype: `0.5` не каститься в `Int32` ->
+    # `TypeError: cannot safely cast non-equivalent float64 to int32`,
+    # і ВЕСЬ `cross_val_score` падає (усі фолди).
+    #
+    # Чому не прибираємо nullable: він потрібен для чесних NULL (етап 24).
+    # Чому float64, а не int64: SMOTE все одно інтерполює у float, а
+    # дерева/XGBoost не розрізняють int/float. Втрата інформації нульова —
+    # NULL уже став 0 через `fillna`.
+    X = X.astype("float64")
+
     return X, y
 
 

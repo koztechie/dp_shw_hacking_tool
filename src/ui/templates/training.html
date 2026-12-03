@@ -60,12 +60,29 @@
         <p style="color: var(--text); font-size: 0.95rem; margin-bottom: 1rem; line-height: 1.4;">
             У базі накопичилися нові дані. Рекомендуємо перенавчити штучний інтелект для підвищення точності прогнозів.
         </p>
+        {# Етап 36: ЧОМУ є готовність — конкретні причини, а не загальна
+           фраза. Без цього користувач бачив би «рекомендуємо» без
+           підстав, і не зміг би оцінити, чи справді пора. #}
+        <p id="retrain-reason"
+           style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem; line-height: 1.5; padding: 0.5rem 0.7rem; background: rgba(255,255,255,0.04); border-left: 3px solid var(--warning); border-radius: 4px;"></p>
         <button id="retrain-btn" class="btn" style="background: var(--warning); color: #0d1117; font-weight: bold; width: 100%; border: none; padding: 0.8rem; border-radius: 6px; cursor: pointer; transition: opacity 0.2s;">
             🔄 Запустити перенавчання (MLOps)
         </button>
         <p id="retrain-status" style="color: var(--success); margin-top: 1rem; font-size: 0.9rem; display: none; text-align: center; font-weight: bold;">
             ✅ Перенавчання запущено у фоні (~30 сек). Ви можете закрити цю сторінку.
         </p>
+    </div>
+
+    {# Етап 36, крок ②: дрейф — це СТАН даних, а не пропозиція кнопки.
+       Тому секція окрема: вона показується навіть тоді, коли кулдаун
+       ховає кнопку перенавчання. Раніше дрейф був лише `logger.info` —
+       його ніхто не бачив. #}
+    <div id="drift-section" style="margin-top: 1.5rem; padding: 1.2rem; border: 1px solid #f85149; border-radius: 8px; background: rgba(248,81,73,0.08); display: none;">
+        <h3 style="color: #f85149; margin-bottom: 0.5rem;">⚠️ Виявлено дрейф даних</h3>
+        <p id="drift-notification"
+           style="color: var(--text); font-size: 0.9rem; line-height: 1.5; margin-bottom: 0.75rem;"></p>
+        <p id="drift-proposal"
+           style="color: var(--text-muted); font-size: 0.85rem; line-height: 1.5;"></p>
     </div>
     
     <!-- БЛОК ОЧИЩЕННЯ БД -->
@@ -154,10 +171,30 @@
         try {
             const res = await fetch('/ml/retrain-check');
             const data = await res.json();
-            if (data.suggest_retrain) {
-                document.getElementById('retrain-section').style.display = 'block';
+
+            // Кнопка перенавчання — за suggest_retrain (він уже враховує
+            // кулдаун), але причину показуємо ЗАВЖДИ: без неї «рекомендуємо»
+            // не має підстав, і користувач не може оцінити, чи справді пора.
+            const reasonEl = document.getElementById('retrain-reason');
+            if (reasonEl && data.readiness_text) {
+                reasonEl.textContent = data.readiness_text;
+            }
+            document.getElementById('retrain-section').style.display =
+                data.suggest_retrain ? 'block' : 'none';
+
+            // ② Етап 36: дрейф — стан даних. Показуємо ГОТОВЕ сповіщення
+            // і готову пропозицію з /ml/retrain-check (раніше дрейф був
+            // лише logger.info — його ніхто не бачив).
+            const drift = data.drift || {};
+            const driftSection = document.getElementById('drift-section');
+            if (drift.drifted && drift.notification) {
+                driftSection.style.display = 'block';
+                document.getElementById('drift-notification').textContent =
+                    drift.notification;
+                document.getElementById('drift-proposal').textContent =
+                    drift.proposal || '';
             } else {
-                document.getElementById('retrain-section').style.display = 'none';
+                driftSection.style.display = 'none';
             }
         } catch (e) {
             console.error("Помилка перевірки MLOps:", e);

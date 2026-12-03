@@ -31,14 +31,14 @@ class TestDriftDetector:
         mock_train.assert_called_once()
         mock_logger.info.assert_any_call("✅ Модель успішно перетренована!")
 
-    @patch("src.ml.drift_detector.duckdb.connect")
+    @patch("src.db.get_connection")
     def test_detect_drift_database_error(self, mock_connect):
         """При помилці DuckDB метод повертає False."""
         mock_connect.side_effect = Exception("Locked database error")
         result = detect_drift()
         assert result is False
 
-    @patch("src.ml.drift_detector.duckdb.connect")
+    @patch("src.db.get_connection")
     def test_detect_drift_too_few_rows(self, mock_connect):
         """При недостатній кількості рядків (<500) дрейф не перевіряється."""
         mock_con = MagicMock()
@@ -50,7 +50,7 @@ class TestDriftDetector:
         assert result is False
         mock_con.close.assert_called_once()
 
-    @patch("src.ml.drift_detector.duckdb.connect")
+    @patch("src.db.get_connection")
     def test_detect_drift_no_drift_large_dataset(self, mock_connect):
         """Великий датасет без дрейфу не викликає перенавчання."""
         mock_con = MagicMock()
@@ -73,7 +73,7 @@ class TestDriftDetector:
         result = detect_drift()
         assert result is False
 
-    @patch("src.ml.drift_detector.duckdb.connect")
+    @patch("src.db.get_connection")
     def test_detect_drift_with_drift_triggered(self, mock_connect):
         """Значні зміни у розподілі даних викликають автоматичне перенавчання."""
         mock_con = MagicMock()

@@ -142,15 +142,34 @@ class TestExperimentTracker:
     @patch("src.ml.experiment_tracker.duckdb.connect")
     @patch("src.ml.experiment_tracker.joblib.dump")
     @patch("src.ml.experiment_tracker.Path.mkdir")
-    def test_log_experiment(self, mock_mkdir, mock_dump, mock_connect):
+    @patch("src.ml.champion.archive_model")
+    def test_log_experiment(self, mock_archive, mock_mkdir, mock_dump,
+                            mock_connect):
+        """Рядок експерименту: гіпотеза -> результат (етап 36, крок ③).
+
+        `archive_model` замокано, бо `log_experiment` без переданого
+        `model_path` архівує модель через нього (підпис + метадані, етап 35)
+        — а мок `joblib.dump` вище діє ГЛОБАЛЬНО (пакує сам модуль `joblib`),
+        тож реальний запис у registry упав би на відсутньому файлі.
+        """
         mock_con = MagicMock()
         mock_connect.return_value = mock_con
-        
-        run_id = log_experiment("TestModel", {"lr": 0.01}, {"accuracy": 0.95}, MagicMock())
-        
+        # рядок, бо далі використовується лише через str()
+        mock_archive.return_value = "/tmp/archived_testmodel.pkl"
+
+        run_id = log_experiment(
+            "TestModel", {"lr": 0.01}, {"accuracy": 0.95}, MagicMock(),
+            hypothesis="логрегресія б'є частоту",
+        )
+
         assert isinstance(run_id, str)
         mock_con.execute.assert_called_once()
         mock_con.close.assert_called_once()
+        # Гіпотеза має потрапити в INSERT (колонка з міграції v8)
+        sql = mock_con.execute.call_args[0][0]
+        assert "hypothesis" in sql
+        assert mock_con.execute.call_args[0][1][-1] == "логрегресія б'є частоту"
+        mock_archive.assert_called_once()
 
     @patch("src.ml.experiment_tracker.duckdb.connect")
     @patch("src.ml.experiment_tracker.sentry_sdk")
